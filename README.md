@@ -1,0 +1,212 @@
+# AniVerse Shorts Generator
+
+Aplicación **100% local** para analizar episodios de anime y generar clips verticales (9:16) con potencial para YouTube Shorts, TikTok e Instagram Reels. Sin telemetría, sin servicios comerciales, sin subir vídeos a ningún servidor.
+
+| | |
+|---|---|
+| **Estado** | Fase 4 (constructor de Shorts, subtítulos, 9:16, reproductor) completada y probada — [informe](docs/FASE4_INFORME.md) · [diseño](docs/FASE4_DISENO.md) |
+| **Plataforma** | Windows (Electron). Arquitectura preparada para Android (Capacitor) |
+| **Backend** | Python 3.11 + FastAPI + SQLite + FFmpeg |
+| **Frontend** | React + TypeScript + Vite (identidad azul/morado) |
+| **Escritorio** | Electron con arranque/parada del backend y selector nativo de archivos |
+
+> Documentación adicional: [`docs/FASE2_INFORME.md`](docs/FASE2_INFORME.md) (entrega de la Fase 2) · [`docs/FASE1_AUDITORIA.md`](docs/FASE1_AUDITORIA.md) (auditoría técnica y legal de SupoClip + plan de modelos).
+
+---
+
+## Arquitectura
+
+```
+┌────────────────────────────── Windows ──────────────────────────────┐
+│                                                                     │
+│  Electron (desktop/)                                                │
+│   ├─ main.cjs     arranca/para el backend, ventana, selector nativo │
+│   └─ preload.cjs  puente seguro (contextIsolation, sandbox)         │
+│          │                                                          │
+│          ▼  http://127.0.0.1:8791  (REST + SSE, nunca expuesto)     │
+│  FastAPI (backend/app)                                              │
+│   ├─ api/routes      system · projects · episodes · tasks (SSE)     │
+│   ├─ services        ffmpeg (ffprobe/miniaturas) · task_manager     │
+│   │                  import_service (trabajo con progreso real)     │
+│   ├─ db              SQLAlchemy + SQLite (WAL) en data/aniverse.db  │
+│   └─ core            seguridad de rutas · errores · config          │
+│          │                                                          │
+│          ▼                                                          │
+│  FFmpeg / ffprobe (binarios locales; solo cabeceras y 1 fotograma)  │
+│                                                                     │
+│  React + Vite (frontend/) — Dashboard · Biblioteca · Proyectos      │
+└─────────────────────────────────────────────────────────────────────┘
+```
+
+Puntos clave:
+
+- **Importación por referencia**: la biblioteca guarda la ruta absoluta del vídeo; nunca se copia ni se modifica el archivo original.
+- **Cola de tareas local en proceso** (sin Redis): un worker asyncio, progreso real persistido en SQLite y emitido por **SSE** (`/api/tasks/stream`).
+- **Seguridad**: backend enlazado a `127.0.0.1`, CORS por lista blanca, token opcional, validación estricta de rutas (extensiones permitidas, sin URLs ni rutas UNC, sin ejecutar el archivo), invocación de FFmpeg sin shell y con timeout.
+
+## Estructura del proyecto
+
+```
+AniVerse/
+├── backend/
+│   ├── app/
+│   │   ├── api/routes/        # system, projects, episodes, tasks (+SSE)
+│   │   ├── core/              # errors, security, (config en app/config.py)
+│   │   ├── db/                # database.py, models.py
+│   │   ├── schemas/           # Pydantic (entrada/salida)
+│   │   ├── services/          # ffmpeg_service, task_manager, import_service
+│   │   ├── config.py          # ajustes por entorno (ANIVERSE_*)
+│   │   ├── logging_config.py  # consola + archivo rotativo
+│   │   └── main.py            # fábrica de la app FastAPI
+│   ├── tests/                 # 32 pruebas (pytest, ffmpeg real)
+│   ├── requirements.txt       # runtime (MIT/BSD/Apache)
+│   ├── requirements-dev.txt   # pytest + httpx
+│   └── run.py                 # python run.py  → 127.0.0.1:8791
+├── frontend/                  # React + TS + Vite (ver frontend/README.md)
+├── desktop/                   # Electron (main.cjs, preload.cjs)
+├── docs/                      # FASE1_AUDITORIA.md, FASE2_INFORME.md
+└── data/                      # (generado) aniverse.db, logs/, thumbnails/
+```
+
+## Requisitos
+
+- Windows 10/11.
+- **Python 3.11** (probado con 3.11.0).
+- **Node.js ≥ 20** y **pnpm** (probado con node 24.19 + pnpm 12.6).
+- **FFmpeg + ffprobe** en el PATH (probado con FFmpeg 9.0.1). Comprobación: `ffmpeg -version`.
+
+## Puesta en marcha
+
+### 1) Backend
+
+```powershell
+cd C:\Users\SASUKE\Downloads\AniVerse\backend
+py -3.11 -m venv .venv
+.venv\Scripts\python.exe -m pip install -r requirements.txt -r requirements-dev.txt
+.venv\Scripts\python.exe run.py
+# → http://127.0.0.1:8791  (Swagger: /docs)
+```
+
+### 2) Frontend (desarrollo)
+
+```powershell
+cd C:\Users\SASUKE\Downloads\AniVerse\frontend
+pnpm install
+pnpm dev          # http://localhost:5173
+```
+
+### 3) Aplicación de escritorio (Electron)
+
+```powershell
+cd C:\Users\SASUKE\Downloads\AniVerse\desktop
+pnpm install
+# Desarrollo (UI de Vite + backend gestionado):
+pnpm dev
+# Producción (requiere pnpm build previo en frontend/):
+pnpm start
+```
+
+Electron arranca el backend como proceso hijo, espera a `/api/health`, abre la ventana y lo detiene al salir. Los datos van a `%APPDATA%\AniVerse` (o `ANIVERSE_DATA_DIR`).
+
+## Pruebas automatizadas
+
+```powershell
+cd C:\Users\SASUKE\Downloads\AniVerse\backend
+.venv\Scripts\python.exe -m pytest
+```
+
+32 pruebas en verde: sistema, CRUD de proyectos, importación con **ffprobe/ffmpeg reales** (metadatos, miniatura, 4 contenedores, duplicados, borrado por referencia), seguridad (URLs, UNC, extensiones, nombres reservados, token opcional), tareas (progreso, fallo, cancelación, huérfanas tras reinicio, SSE).
+
+## Configuración (variables de entorno)
+
+| Variable | Defecto | Descripción |
+|---|---|---|
+| `ANIVERSE_HOST` | `127.0.0.1` | Host del backend (mantener local) |
+| `ANIVERSE_PORT` | `8791` | Puerto del backend |
+| `ANIVERSE_DATA_DIR` | `backend\..\data` (dev) / `%LOCALAPPDATA%\AniVerse` (empaquetado) | Base de datos, logs y miniaturas |
+| `ANIVERSE_ALLOWED_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173` | CORS (lista blanca) |
+| `ANIVERSE_API_TOKEN` | *(vacío)* | Si se define, todas las rutas `/api` exigen `Authorization: Bearer <token>` |
+| `ANIVERSE_FFMPEG` / `ANIVERSE_FFPROBE` | `ffmpeg` / `ffprobe` | Binarios (nombre en PATH o ruta absoluta) |
+
+## Seguridad
+
+- La API escucha **solo** en `127.0.0.1`; no hay exposición a Internet ni a la LAN.
+- Validación de rutas: absolutas, locales (sin `http://`, sin `\\servidor\`), extensiones `mp4/mkv/avi/mov`, nombres reservados de Windows bloqueados, longitud limitada.
+- Los archivos multimedia **nunca se ejecutan ni se interpretan como programas**: ffprobe lee metadatos y ffmpeg decodifica un fotograma.
+- Procesos externos sin shell, con `CREATE_NO_WINDOW` y timeout; el vídeo nunca se carga completo en RAM.
+- Electron con `contextIsolation`, `sandbox` y `nodeIntegration` desactivado; el preload expone solo `pickVideo`, `getBackendUrl` y `platform`.
+- Cero telemetría; los registros quedan en `data/logs/aniverse.log` (rotativo).
+
+## Licencias de terceros (resumen)
+
+Todo el código de `backend/`, `frontend/` y `desktop/` es original de AniVerse. Dependencias con licencias permisivas: FastAPI/Pydantic (MIT), SQLAlchemy (MIT), uvicorn (BSD-3), React/Vite (MIT), TypeScript (Apache-2.0), Electron (MIT), SQLite (dominio público). **No** se usa código de SupoClip (licencia no comercial; ver auditoría). FFmpeg: la build instalada (gyan.dev) es GPLv3 — para distribución comercial usar build LGPL o binario provisto por el usuario. Detalle completo en [`docs/FASE1_AUDITORIA.md`](docs/FASE1_AUDITORIA.md).
+
+## Motor de análisis de anime (Fase 3)
+
+La pestaña **Análisis** ejecuta el pipeline multimodal local sobre un episodio:
+
+```
+audio (RMS/onsets, streaming) → Silero VAD → TransNetV2 (cortes; respaldo
+PySceneDetect) → fotogramas + movimiento OpenCV → WD14 (etiquetas anime,
+DirectML) → SigLIP (14 categorías, multi-prompt) → faster-whisper medium
+int8 (CPU) → fusión multimodal → puntuación explicable 0-100 → SQLite
+```
+
+- Modelos (≈2,76 GB) en `data/models/` con manifiesto SHA-256; descarga verificada desde la pestaña **Modelos**; todo offline después.
+- VRAM: carga/descarga secuencial, pico medido **3.274 MB** de 8 GB (muestreo pynvml 0,25 s).
+- Benchmark (vídeo sintético 24 min): **4,24 min** de análisis, recall de cortes 0,971 — [`docs/BENCHMARK_FASE3.json`](docs/BENCHMARK_FASE3.json).
+- Puntuación explicable: desglose por señal (pesos configurables vía `GET/PUT /api/analysis/config`); interés relativo dentro del episodio, sin promesas de viralidad.
+
+Pruebas: **116** en verde (32 núcleo + 12 unitarias + 7 de integración con inferencia real + **65 de la Fase 4**).
+
+## Variables de entorno adicionales (Fase 3)
+
+| Variable | Defecto | Descripción |
+|---|---|---|
+| `ANIVERSE_MODELS_DIR` | `<data_dir>/models` | Ruta de modelos compartible entre instalaciones (la app de escritorio la auto-comparte con el proyecto si ya están descargados) |
+
+## Constructor de Shorts (Fase 4)
+
+Las pestañas **Constructor de Shorts** y **Mis Shorts** convierten el análisis en clips verticales completos:
+
+```
+escenas (Fase 3) → momentos narrativos → candidatos 30-90 s (60 por defecto)
+   → puntuación explicable 0-100 → revisión opcional con Ollama (Qwen2.5-7B local)
+   → subtítulos SRT/ASS/VTT desde la transcripción (sin traducción)
+   → reencuadre 9:16 (center/smart/blur/manual) → vista previa real 720×1280
+   → reproductor integrado → exportación MP4 1080×1920 (H.264/AAC)
+```
+
+- **Agrupación inteligente**: escenas contiguas relacionadas por semántica (SigLIP),
+  personajes (WD14), movimiento y continuidad de diálogo; nunca rellena clips.
+- **Puntuación explicable**: desglose por señal (calidad de escenas, continuidad,
+  movimiento, audio, diálogo, cortes, ajuste de duración). No es viralidad.
+- **Ollama OPCIONAL**: si no responde o falta VRAM, se usa la puntuación heurística
+  y la app sigue 100 % offline. Nunca se cierran procesos del usuario.
+- **Subtítulos**: del audio original (faster-whisper); si el idioma no es español se
+  indica con claridad. Sin traducción automática. Estilo configurable (ASS).
+- **Reproductor real**: `<video>` con controles propios (play/pausa/reinicio,
+  volumen, ±5/10 s, progreso, repetición, pista VTT conmutable).
+- **Mis Shorts**: biblioteca persistente en SQLite (sobrevive al reinicio); borrar
+  un Short nunca toca el vídeo fuente.
+
+Pruebas específicas de Fase 4: 65 (32 unitarias + 11 render FFmpeg real + 13 API + 9 selección/fallback).
+E2E medida contra el backend real: `backend/scripts/e2e_fase4.py`.
+
+## Variables de entorno adicionales (Fase 4)
+
+| Variable | Defecto | Descripción |
+|---|---|---|
+| `ANIVERSE_OLLAMA_URL` | `http://127.0.0.1:11434` | Servidor Ollama local (opcional) |
+| `ANIVERSE_OLLAMA_MODEL` | `qwen2.5:7b-instruct-q4_K_M` | Modelo de selección local |
+| `ANIVERSE_OLLAMA_ENABLED` | `true` | Desactiva la revisión LLM por completo |
+
+## Hoja de ruta
+
+- **Fase 2 (completada)**: núcleo — importación, biblioteca, proyectos, tareas con progreso real, Electron.
+- **Fase 3 (completada)**: motor de análisis de anime multimodal local — [informe](docs/FASE3_INFORME.md).
+- **Fase 4 (completada)**: constructor inteligente de Shorts + subtítulos + 9:16 + reproductor + Mis Shorts — [informe](docs/FASE4_INFORME.md).
+- **Fase 5**: editor multipista, seguimiento avanzado de rostros y NVENC optimizado.
+- **Fase 6**: cliente Android con Capacitor (backend remoto en el PC por LAN).
+
+Limitaciones actuales: [`docs/FASE3_INFORME.md`](docs/FASE3_INFORME.md) y [`docs/FASE4_INFORME.md`](docs/FASE4_INFORME.md).

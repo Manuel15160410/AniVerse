@@ -1,0 +1,5 @@
+# Settings de pnpm (desde pnpm 11+ este archivo es la fuente de configuración,
+# también en proyectos de un solo paquete). Se autoriza únicamente el script de
+# postinstalación de esbuild (binario nativo que usa Vite).
+allowBuilds:
+  esbuild: true

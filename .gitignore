@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Entornos virtuales
+backend/.venv/
+.venv/
+
+# Datos locales de la aplicación (base de datos, logs, miniaturas)
+data/
+
+# Node / frontend
+node_modules/
+frontend/dist/
+*.local
+
+# Electron
+desktop/out/
+desktop/dist/
+
+# Sistema / editores
+Thumbs.db
+.DS_Store
+.idea/
+.vscode/

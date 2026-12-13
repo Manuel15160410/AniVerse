@@ -1,0 +1,21 @@
+# Dependencias de ejecución del backend AniVerse.
+# Todas con licencias permisivas (MIT/BSD/Apache). Sin servicios externos.
+
+# --- Núcleo API (Fase 2) ---
+fastapi>=0.115.0,<1.0
+uvicorn[standard]>=0.30.0,<1.0
+sqlalchemy>=2.0.30,<3.0
+pydantic>=2.7.0,<3.0
+pydantic-settings>=2.3.0,<3.0
+
+# --- Motor de análisis de anime (Fase 3) ---
+# ONNX Runtime con DirectML: GPU (cualquier DX12) sin CUDA toolkit ni cambios de drivers.
+onnxruntime-directml>=1.20.0,<2.0
+opencv-python>=4.10.0,<5.0          # Apache-2.0 — movimiento (absdiff/flujo)
+numpy>=1.26.0,<3.0                   # BSD-3
+faster-whisper>=1.1.0,<2.0           # MIT — ASR local (CTranslate2, CPU int8)
+tokenizers>=0.20.0,<1.0              # Apache-2.0 — tokenizer de SigLIP sin torch
+pynvml>=11.5.0,<13.0                 # BSD/MIT-like — medición de VRAM
+psutil>=5.9.0,<8.0                   # BSD-3 — medición de RAM del proceso
+scenedetect>=0.6.5,<1.0             # BSD-3 — respaldo de detección de escenas (AdaptiveDetector)
+requests>=2.32.0,<3.0                # Apache-2.0 — descarga verificada de modelos

@@ -1,0 +1,14 @@
+{
+  "name": "aniverse-desktop",
+  "private": true,
+  "version": "0.2.0",
+  "description": "Contenedor de escritorio (Electron) para AniVerse Shorts Generator — 100% local",
+  "main": "main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "dev": "electron . --dev"
+  },
+  "devDependencies": {
+    "electron": "^37.0.0"
+  }
+}
