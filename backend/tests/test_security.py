@@ -54,9 +54,9 @@ def test_reject_windows_reserved_names(client, tmp_path) -> None:
     assert response.json()["error"]["code"] == "invalid_path"
 
 
-def test_reject_missing_file(client) -> None:
+def test_reject_missing_file(client, tmp_path) -> None:
     response = client.post(
-        "/api/episodes/import", json={"path": "C:\\no\\existe\\episodio.mp4"}
+        "/api/episodes/import", json={"path": str(tmp_path / "no-existe.mp4")}
     )
     assert response.status_code == 404
     assert response.json()["error"]["code"] == "file_not_found"

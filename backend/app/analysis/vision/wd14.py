@@ -96,9 +96,17 @@ class WD14Tagger:
         image = cv2.imread(str(path), cv2.IMREAD_COLOR)
         if image is None:
             raise ValueError(f"No se pudo leer el fotograma {path}")
-        image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
-        image = cv2.resize(image, (self.input_size, self.input_size), interpolation=cv2.INTER_AREA)
-        array = image.astype(np.float32) / 255.0
+        # Preprocesado oficial de los modelos WD v3: BGR en 0-255 SIN normalizar
+        # y relleno blanco hasta un cuadrado. Con RGB 0-1 el modelo devuelve las
+        # mismas etiquetas para cualquier imagen.
+        height, width = image.shape[:2]
+        side = max(height, width)
+        canvas = np.full((side, side, 3), 255, dtype=np.uint8)
+        top, left = (side - height) // 2, (side - width) // 2
+        canvas[top : top + height, left : left + width] = image
+        array = cv2.resize(
+            canvas, (self.input_size, self.input_size), interpolation=cv2.INTER_AREA
+        ).astype(np.float32)
         if self.channels_last:
             return array  # HWC
         return np.transpose(array, (2, 0, 1))  # HWC -> CHW

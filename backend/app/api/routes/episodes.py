@@ -25,6 +25,7 @@ from app.schemas import (
     EpisodeUpdate,
     ImportAccepted,
 )
+from app.services import ffmpeg_service, library_service
 from app.services.import_service import JOB_TYPE
 from app.services.task_manager import TaskManager
 
@@ -91,7 +92,7 @@ async def import_episode(
     resolved = str(path)
 
     duplicate = db.scalar(select(Episode).where(Episode.original_path == resolved))
-    if duplicate is not None:
+    if duplicate is not None and duplicate.status != "error":
         raise AppError(
             409,
             "duplicate_episode",
@@ -103,15 +104,23 @@ async def import_episode(
     if project_id is not None and db.get(Project, project_id) is None:
         raise AppError(404, "project_not_found", "El proyecto indicado no existe.")
 
-    episode = Episode(
-        project_id=project_id,
-        title=sanitize_title(payload.title, sanitize_file_stem(path)),
-        original_path=resolved,
-        file_name=path.name,
-        extension=path.suffix.lower(),
-        status="pending",
-    )
-    db.add(episode)
+    if duplicate is not None:  # reintento de una importación fallida
+        episode = duplicate
+        episode.status, episode.error_message = "pending", None
+        if payload.title:
+            episode.title = sanitize_title(payload.title, episode.title)
+        if project_id is not None:
+            episode.project_id = project_id
+    else:
+        episode = Episode(
+            project_id=project_id,
+            title=sanitize_title(payload.title, sanitize_file_stem(path)),
+            original_path=resolved,
+            file_name=path.name,
+            extension=path.suffix.lower(),
+            status="pending",
+        )
+        db.add(episode)
     db.commit()
 
     task = await manager.submit(
@@ -148,17 +157,30 @@ def update_episode(
 
 
 @router.delete("/{episode_id}", status_code=204)
-def delete_episode(episode_id: str, db: Session = Depends(get_db)) -> Response:
-    """Quita el episodio de la biblioteca; el vídeo original se conserva."""
+def delete_episode(episode_id: str, request: Request, db: Session = Depends(get_db)) -> Response:
+    """Quita el episodio y su análisis. El vídeo original y los Shorts
+    exportados, favoritos o editados se conservan."""
     episode = _get_episode_or_404(db, episode_id)
-    if episode.thumbnail_path:
-        try:
-            Path(episode.thumbnail_path).unlink(missing_ok=True)
-        except OSError:  # pragma: no cover — nunca debe impedir el borrado
-            pass
-    db.delete(episode)
-    db.commit()
+    library_service.delete_episode(db, request.app.state.settings, episode)
     return Response(status_code=204)
+
+
+@router.get("/{episode_id}/frame")
+async def get_source_frame(
+    episode_id: str, request: Request, at: float = 0.0, db: Session = Depends(get_db)
+) -> FileResponse:
+    """Fotograma pequeño del vídeo original (línea de tiempo del editor)."""
+    episode = _get_episode_or_404(db, episode_id)
+    source = Path(episode.original_path)
+    if not source.is_file():
+        raise AppError(409, "source_missing", "El archivo del episodio no está disponible.")
+    limit = max(0.0, (episode.duration_seconds or 0.0) - 0.1)
+    moment = round(min(max(0.0, at), limit), 1)
+    settings: Settings = request.app.state.settings
+    output = settings.data_dir / "frame-cache" / episode_id / f"{int(round(moment * 10)):07d}.jpg"
+    if not output.is_file():
+        await ffmpeg_service.make_thumbnail(settings, source, output, seek_seconds=moment)
+    return FileResponse(output, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"})
 
 
 @router.get("/{episode_id}/thumbnail")

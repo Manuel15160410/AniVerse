@@ -17,6 +17,7 @@ export function ImportDialog({ open, projects, onClose, onImported }: ImportDial
   const [path, setPath] = useState("");
   const [title, setTitle] = useState("");
   const [projectId, setProjectId] = useState("");
+  const [autoShorts, setAutoShorts] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -50,6 +51,8 @@ export function ImportDialog({ open, projects, onClose, onImported }: ImportDial
         project_id: projectId || null,
         title: title.trim() || null,
       });
+      // La cola es secuencial: empezará cuando termine la importación.
+      if (autoShorts) await api.autoShorts(result.episode.id);
       setPath("");
       setTitle("");
       setProjectId("");
@@ -129,6 +132,15 @@ export function ImportDialog({ open, projects, onClose, onImported }: ImportDial
           ))}
         </select>
       </div>
+      <label className="checkbox">
+        <input
+          type="checkbox"
+          checked={autoShorts}
+          onChange={(event) => setAutoShorts(event.target.checked)}
+          disabled={submitting}
+        />
+        Al terminar, crear 3 Shorts automáticamente con los mejores momentos
+      </label>
       {error && (
         <p className="form-error" role="alert">
           {error}

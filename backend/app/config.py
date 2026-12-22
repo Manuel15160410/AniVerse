@@ -25,6 +25,9 @@ API_PREFIX = "/api"
 #: Extensiones de vídeo aceptadas por el importador (Fase 2).
 ALLOWED_VIDEO_EXTENSIONS: frozenset[str] = frozenset({".mp4", ".mkv", ".avi", ".mov"})
 
+#: Música de fondo que el usuario puede mezclar en un Short.
+ALLOWED_AUDIO_EXTENSIONS: frozenset[str] = frozenset({".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg", ".opus"})
+
 
 def _default_data_dir() -> Path:
     """Directorio de datos por defecto.

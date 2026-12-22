@@ -120,7 +120,7 @@ def require_models(data_dir):
         "transnetv2": ["transnetv2.onnx"],
         "wd14-vit-v3": ["model.onnx", "selected_tags.csv"],
         "siglip-base-16-224": ["vision_model.onnx", "text_model.onnx", "tokenizer.json", "preprocessor_config.json"],
-        "faster-whisper-medium": ["config.json", "model.bin", "tokenizer.json", "vocabulary.txt"],
+        "faster-whisper-large-v3-turbo": ["config.json", "model.bin", "preprocessor_config.json", "tokenizer.json", "vocabulary.json"],
         "silero-vad": ["silero_vad.onnx"],
     }
     for name, file_names in required.items():

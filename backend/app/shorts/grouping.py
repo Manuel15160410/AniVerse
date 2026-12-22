@@ -24,6 +24,9 @@ DEFAULT_JOIN_THRESHOLD = 0.45
 WEAK_JOIN_THRESHOLD = 0.30
 #: Hueco máximo (s) entre escenas para considerarse continuas.
 DEFAULT_GAP_TOLERANCE = 0.6
+#: Medido con episodios reales: los aciertos rondan 0,7-0,99; un personaje que el
+#: modelo no conoce sale como otro parecido con 0,35-0,55.
+CHARACTER_MIN_CONFIDENCE = 0.65
 
 
 @dataclass
@@ -61,6 +64,8 @@ class SceneLite:
             for entry in sorted(
                 tags.get("character") or [], key=lambda e: float(e.get("mean", 0.0)), reverse=True
             )[:5]
+            if float(entry.get("mean", 0.0)) >= CHARACTER_MIN_CONFIDENCE
+            and int(entry.get("frames", 2)) >= 2
         ]
         general = [
             entry.get("tag", "")
@@ -170,6 +175,10 @@ def compute_join(
     dialog_crosses = _dialog_crosses(a, b, transcript_segments)
     if dialog_crosses:
         score = 1.0
+    elif not (a.top_categories or b.top_categories or a.top_characters or b.top_characters):
+        # Sin modelos de visión descargados solo hay movimiento: con los pesos
+        # normales ninguna unión llegaría al umbral y no saldría ningún Short.
+        score = motion
     else:
         score = 0.45 * semantic + 0.30 * characters + 0.25 * motion
     return Join(round(score, 4), dialog_crosses, round(semantic, 4), round(motion, 4), round(characters, 4), round(gap, 4))

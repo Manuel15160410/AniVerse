@@ -15,13 +15,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Depends
 from fastapi.responses import FileResponse
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_db, get_task_manager
-from app.config import Settings
 from app.core.errors import AppError
 from app.db.models import (
     AnalysisConfig,
@@ -45,7 +44,6 @@ from app.schemas.analysis import (
     TranscriptPage,
     TranscriptSegmentRead,
 )
-from app.services.import_service import JOB_TYPE as _  # noqa: F401 (importación explícita no usada)
 from app.services.task_manager import TaskManager
 
 router = APIRouter(tags=["analysis"])
@@ -110,6 +108,19 @@ def list_analysis_sessions(
     )
 
 
+#: Un episodio de 24 min ronda las 250 escenas: el límite general se queda corto.
+_MAX_SCENES_PER_PAGE = 1000
+
+
+def _latest_completed_session(db: Session, episode_id: str) -> str | None:
+    return db.scalar(
+        select(AnalysisSession.id)
+        .where(AnalysisSession.episode_id == episode_id, AnalysisSession.status == "completed")
+        .order_by(AnalysisSession.created_at.desc(), AnalysisSession.id.desc())
+        .limit(1)
+    )
+
+
 def _scene_query_filters(
     db: Session,
     episode_id: str,
@@ -118,6 +129,8 @@ def _scene_query_filters(
     tag: str | None,
 ):
     conditions = [Scene.episode_id == episode_id]
+    # Sin sesión explícita, solo la última completada: no mezclar análisis.
+    session_id = session_id or _latest_completed_session(db, episode_id)
     if session_id:
         conditions.append(Scene.session_id == session_id)
     if category or tag:
@@ -165,7 +178,6 @@ def _query_scenes_page(
 @router.get("/episodes/{episode_id}/scenes", response_model=ScenePage)
 def list_scenes(
     episode_id: str,
-    request: Request,
     db: Session = Depends(get_db),
     session_id: str | None = None,
     category: str | None = None,
@@ -177,8 +189,7 @@ def list_scenes(
 ) -> ScenePage:
     """Escenas del episodio con filtros por categoría/etiqueta y orden."""
     _get_episode_or_404(db, episode_id)
-    settings: Settings = request.app.state.settings
-    limit = max(1, min(limit, settings.max_page_size))
+    limit = max(1, min(limit, _MAX_SCENES_PER_PAGE))
     return _query_scenes_page(
         db,
         episode_id=episode_id,
@@ -225,13 +236,7 @@ def get_transcript(
     """Transcripción completa de la sesión indicada (o de la más reciente)."""
     _get_episode_or_404(db, episode_id)
     if session_id is None:
-        latest = db.scalar(
-            select(AnalysisSession)
-            .where(AnalysisSession.episode_id == episode_id)
-            .order_by(AnalysisSession.created_at.desc())
-            .limit(1)
-        )
-        session_id = latest.id if latest else None
+        session_id = _latest_completed_session(db, episode_id)
     conditions = [TranscriptSegment.episode_id == episode_id]
     if session_id:
         conditions.append(TranscriptSegment.session_id == session_id)

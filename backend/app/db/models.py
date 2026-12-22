@@ -255,6 +255,8 @@ class TranscriptSegment(Base):
     language_probability: Mapped[float | None] = mapped_column(Float, nullable=True)
     avg_logprob: Mapped[float | None] = mapped_column(Float, nullable=True)
     no_speech_prob: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # [[inicio, fin, palabra], …] en segundos del episodio (None en análisis antiguos).
+    words_json: Mapped[list | None] = mapped_column(JSON, nullable=True)
     is_low_confidence: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
 

@@ -394,10 +394,29 @@ export const api = {
       max_seconds?: number;
       top_n?: number;
       use_llm?: boolean;
+      skip_themes?: boolean;
     } = {},
   ): Promise<{ task: Task }> {
     return request<{ task: Task }>(
       `/api/episodes/${encodeURIComponent(episodeId)}/shorts/build`,
+      { method: "POST", body },
+    );
+  },
+
+  /** Todo en uno: analiza el episodio, elige los mejores momentos y los exporta. */
+  autoShorts(
+    episodeId: string,
+    body: {
+      duration_preset?: string;
+      top_n?: number;
+      min_seconds?: number;
+      max_seconds?: number;
+      use_llm?: boolean;
+      skip_themes?: boolean;
+    } = {},
+  ): Promise<{ task: Task }> {
+    return request<{ task: Task }>(
+      `/api/episodes/${encodeURIComponent(episodeId)}/auto-shorts`,
       { method: "POST", body },
     );
   },
@@ -464,8 +483,21 @@ export const api = {
     });
   },
 
-  getShortVideoUrl(id: string, kind: "preview" | "export" = "preview"): string {
-    return `${currentBase}/api/shorts/${encodeURIComponent(id)}/video?kind=${kind}`;
+  /** Convierte una ruta del backend (/api/…) en URL absoluta. */
+  mediaUrl(path: string | null): string | null {
+    return path?.startsWith("/") ? `${currentBase}${path}` : path;
+  },
+
+  getEpisodeFrameUrl(id: string, at: number): string {
+    return `${currentBase}/api/episodes/${encodeURIComponent(id)}/frame?at=${at.toFixed(1)}`;
+  },
+
+  getShortVideoUrl(id: string, kind: "preview" | "export", version: number): string {
+    return `${currentBase}/api/shorts/${encodeURIComponent(id)}/video?kind=${kind}&v=${version}`;
+  },
+
+  getShortDownloadUrl(id: string): string {
+    return `${currentBase}/api/shorts/${encodeURIComponent(id)}/video?kind=export&download=true`;
   },
 
   getShortThumbnailUrl(id: string): string {
@@ -474,12 +506,14 @@ export const api = {
 
   getShortFramePreviewUrl(
     id: string,
-    params: { mode?: string; x_offset?: number; y_offset?: number },
+    params: { mode?: string; x_offset?: number; y_offset?: number; at?: number; v?: string },
   ): string {
     return `${currentBase}/api/shorts/${encodeURIComponent(id)}/frame-preview${buildQuery({
       mode: params.mode,
       x_offset: params.x_offset,
       y_offset: params.y_offset,
+      at: params.at,
+      v: params.v,
     })}`;
   },
 

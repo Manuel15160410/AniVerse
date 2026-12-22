@@ -33,6 +33,15 @@ def _l2_normalize(matrix: np.ndarray) -> np.ndarray:
     return matrix / norms
 
 
+def _pooled_output(session, outputs) -> np.ndarray:  # noqa: ANN001
+    """Vector conjunto imagen-texto. ``last_hidden_state`` NO es comparable."""
+    names = [item.name for item in session.get_outputs()]
+    for name in ("pooler_output", "image_embeds", "text_embeds"):
+        if name in names:
+            return np.asarray(outputs[names.index(name)])
+    raise RuntimeError(f"El modelo SigLIP no expone un vector conjunto: {names}")
+
+
 class SiglipScorer:
     """Scorer ONNX (DirectML con fallback CPU) con multi-prompt por categoría."""
 
@@ -74,13 +83,8 @@ class SiglipScorer:
 
         # Tokenizer (tokenizers, sin torch). Padding a max_length con pad id.
         self.tokenizer: Tokenizer = Tokenizer.from_file(str(tokenizer_path))
-        pad_candidates = ("<pad>", "[PAD]", "</s>")
-        pad_id = 1
-        for token in pad_candidates:
-            candidate = self.tokenizer.token_to_id(token)
-            if candidate is not None:
-                pad_id = candidate
-                break
+        pad_id = self.tokenizer.token_to_id("</s>")  # relleno oficial de SigLIP
+        pad_id = 1 if pad_id is None else pad_id
         self.pad_id = pad_id
 
         # Prompts planos: (categoria_id, prompt).
@@ -122,10 +126,7 @@ class SiglipScorer:
             raise RuntimeError(f"El text_model exige entradas no previstas: {sorted(missing)}")
 
         outputs = self.text_session.run(None, feeds)
-        embeddings = np.asarray(outputs[0])
-        if embeddings.ndim == 3:  # last_hidden_state → pooler aproximado por media enmascarada
-            mask = attention.astype(np.float32)[..., None]
-            embeddings = (embeddings * mask).sum(axis=1) / np.clip(mask.sum(axis=1), 1.0, None)
+        embeddings = _pooled_output(self.text_session, outputs)
         return embeddings.reshape(len(prompts), -1).astype(np.float32)
 
     # ------------------------------------------------------------------ imagen
@@ -134,14 +135,8 @@ class SiglipScorer:
         if image is None:
             raise ValueError(f"No se pudo leer el fotograma {path}")
         image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
-        height, width = image.shape[:2]
-        scale = self.size / min(height, width)
-        resized = cv2.resize(image, (max(1, int(round(width * scale))), max(1, int(round(height * scale)))), interpolation=cv2.INTER_LINEAR)
-        height, width = resized.shape[:2]
-        top, left = max(0, (height - self.size) // 2), max(0, (width - self.size) // 2)
-        cropped = resized[top : top + self.size, left : left + self.size]
-        if cropped.shape[0] != self.size or cropped.shape[1] != self.size:
-            cropped = cv2.resize(cropped, (self.size, self.size), interpolation=cv2.INTER_LINEAR)
+        # SigLIP se entrenó con la imagen completa reescalada, sin recorte.
+        cropped = cv2.resize(image, (self.size, self.size), interpolation=cv2.INTER_CUBIC)
         array = cropped.astype(np.float32) / 255.0
         array = np.transpose(array, (2, 0, 1))[np.newaxis, ...]
         return (array - self.mean) / self.std
@@ -153,9 +148,7 @@ class SiglipScorer:
             batch = paths[batch_start : batch_start + batch_size]
             tensor = np.concatenate([self._preprocess(path) for path in batch], axis=0).astype(np.float32)
             outputs = self.vision_session.run(None, {vision_input_name: tensor})
-            embeds = np.asarray(outputs[0])
-            if embeds.ndim == 3:  # (B, tokens, D) → media de tokens como respaldo
-                embeds = embeds.mean(axis=1)
+            embeds = _pooled_output(self.vision_session, outputs)
             embeddings.append(embeds.reshape(len(batch), -1).astype(np.float32))
         return np.concatenate(embeddings, axis=0)
 
@@ -167,16 +160,20 @@ class SiglipScorer:
         batch_size: int = 8,
         progress_callback=None,  # noqa: ANN001
     ) -> list[dict]:
-        """Similitud coseno imagen↔categoría; por categoría: media de top-2 prompts.
+        """Afinidad imagen↔categoría RELATIVA al episodio; media de top-2 prompts.
 
         Devuelve por fotograma: ``{"categories": {cat_id: score}, "top": (cat_id, score)}``.
         """
         if not frame_paths:
             return []
         image_embeddings = _l2_normalize(self._encode_images(frame_paths, batch_size))
+        similarities = image_embeddings @ self.text_embeddings.T
+        # Cada texto tiene un nivel base distinto: lo informativo es cuánto
+        # destaca respecto a su media en el episodio (0,5 = lo habitual).
+        similarities = np.clip(0.5 + 4.0 * (similarities - similarities.mean(axis=0)), 0.0, 1.0)
         results: list[dict] = []
         for local_index in range(len(frame_paths)):
-            sims = image_embeddings[local_index] @ self.text_embeddings.T  # (n_prompts,)
+            sims = similarities[local_index]  # (n_prompts,)
             category_scores: dict[str, float] = {}
             for category_id in self.category_ids:
                 prompt_scores = [

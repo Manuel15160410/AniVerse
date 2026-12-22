@@ -12,20 +12,13 @@ import { ErrorBanner } from "../components/ErrorBanner";
 import { ProgressBar } from "../components/ProgressBar";
 import { Spinner } from "../components/Spinner";
 import {
-  ReframeEditor,
-  SubtitleStyleEditor,
-} from "../components/shorts/ShortEditors";
-import {
   ShortCandidateCard,
   shortStatusLabel,
 } from "../components/shorts/ShortCandidateCard";
-import { ShortScoreBreakdown } from "../components/shorts/ShortScoreBreakdown";
-import { VideoPlayer } from "../components/shorts/VideoPlayer";
+import { ShortWorkspace } from "../components/shorts/ShortWorkspace";
 import { useEpisodes } from "../hooks/useEpisodes";
 import { useTasks } from "../hooks/useTasks";
 import { formatSecondsShort } from "../lib/format";
-
-type DetailTab = "breakdown" | "subtitles" | "reframe" | "scenes";
 
 const PRESETS: ReadonlyArray<{ id: string; label: string; seconds: number }> = [
   { id: "corto", label: "Corto · 30 s", seconds: 30 },
@@ -33,13 +26,6 @@ const PRESETS: ReadonlyArray<{ id: string; label: string; seconds: number }> = [
   { id: "estandar", label: "Estándar · 60 s", seconds: 60 },
   { id: "largo", label: "Largo · 75 s", seconds: 75 },
   { id: "extendido", label: "Extendido · 90 s", seconds: 90 },
-];
-
-const DETAIL_TABS: ReadonlyArray<{ id: DetailTab; label: string }> = [
-  { id: "breakdown", label: "Puntuación" },
-  { id: "subtitles", label: "Subtítulos" },
-  { id: "reframe", label: "Encuadre 9:16" },
-  { id: "scenes", label: "Escenas y cortes" },
 ];
 
 function isTaskActive(task: Task | null | undefined): boolean {
@@ -56,6 +42,7 @@ export function ShortsBuilderView() {
   const [maxSeconds, setMaxSeconds] = useState(90);
   const [topN, setTopN] = useState(6);
   const [useLlm, setUseLlm] = useState(true);
+  const [skipThemes, setSkipThemes] = useState(true);
 
   const [buildTask, setBuildTask] = useState<Task | null>(null);
   const [renderTask, setRenderTask] = useState<Task | null>(null);
@@ -66,7 +53,6 @@ export function ShortsBuilderView() {
   const [candidatesTotal, setCandidatesTotal] = useState(0);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<ShortDetail | null>(null);
-  const [detailTab, setDetailTab] = useState<DetailTab>("breakdown");
   const [loadingCandidates, setLoadingCandidates] = useState(false);
 
   const [llm, setLlm] = useState<LlmStatus | null>(null);
@@ -128,7 +114,13 @@ export function ShortsBuilderView() {
     }
   }, []);
 
-
+  const handleSaved = useCallback(
+    (saved: ShortDetail) => {
+      setDetail(saved);
+      void loadCandidates(episodeId);
+    },
+    [episodeId, loadCandidates],
+  );
 
   // Tarea activa en vivo (SSE actualiza `tasks`; aquí la sincronizamos).
   const liveBuildTask = useMemo(() => {
@@ -148,6 +140,9 @@ export function ShortsBuilderView() {
       if (status === "completed" || status === "failed" || status === "canceled") {
         void loadCandidates(episodeId);
         if (status === "completed") setActionError(null);
+        else if (liveBuildTask?.error) setActionError(liveBuildTask.error);
+        // La reconstrucción pudo reemplazar el candidato abierto.
+        setSelectedId(null);
       }
     }
     previousBuildStatus.current = status;
@@ -158,7 +153,8 @@ export function ShortsBuilderView() {
   useEffect(() => {
     const status = liveRenderTask?.status ?? null;
     if (previousRenderStatus.current && previousRenderStatus.current !== status) {
-      if (status === "completed" && selectedId) {
+      if (status === "failed" && liveRenderTask?.error) setActionError(liveRenderTask.error);
+      if (status !== "running" && status !== "queued" && selectedId) {
         void refreshDetail(selectedId);
         void loadCandidates(episodeId);
       }
@@ -169,6 +165,7 @@ export function ShortsBuilderView() {
   // Cargar el detalle al seleccionar un candidato.
   useEffect(() => {
     if (!selectedId) {
+      detailRef.current = null;
       setDetail(null);
       return;
     }
@@ -179,18 +176,19 @@ export function ShortsBuilderView() {
 
   const targetSeconds = DURATION_PRESET_SECONDS[preset] ?? 60;
 
-  const handleBuild = async () => {
+  const handleBuild = async (automatic: boolean) => {
     if (!episodeId || building) return;
     setActionError(null);
     setBuilding(true);
     try {
-      const { task } = await api.buildShorts(episodeId, {
+      const create = automatic ? api.autoShorts : api.buildShorts;
+      const { task } = await create(episodeId, {
         duration_preset: preset,
-        target_seconds: targetSeconds,
         min_seconds: minSeconds,
         max_seconds: maxSeconds,
         top_n: topN,
         use_llm: useLlm,
+        skip_themes: skipThemes,
       });
       setBuildTask(task);
     } catch (err) {
@@ -205,7 +203,6 @@ export function ShortsBuilderView() {
     try {
       const { task } = await api.renderShortPreview(candidate.id);
       setRenderTask(task);
-      await api.updateShort(candidate.id, {}).catch(() => undefined);
       await refreshDetail(candidate.id);
       await loadCandidates(episodeId);
     } catch (err) {
@@ -271,7 +268,7 @@ export function ShortsBuilderView() {
           <h2>Constructor de Shorts</h2>
           <p className="muted">
             Agrupa escenas relacionadas en momentos completos y construye clips verticales
-            listos para revisar. Calidad primero: nunca se rellena un clip con material irrelevante.
+            listos para revisar. Al reconstruir se conservan los favoritos, exportados y editados.
           </p>
         </div>
         {llm ? (
@@ -296,7 +293,7 @@ export function ShortsBuilderView() {
       <div className="builder-config panel">
         <div className="form-grid form-grid--wide">
           <label>
-            Episodio analizado
+            Episodio
             <select value={episodeId} onChange={(event) => setEpisodeId(event.target.value)}>
               <option value="">Selecciona un episodio…</option>
               {episodes.episodes.map((item) => (
@@ -354,15 +351,33 @@ export function ShortsBuilderView() {
             />
             Revisar con Ollama si está disponible
           </label>
+          <label className="checkbox" title="Se detectan comparando el audio con otros capítulos de la biblioteca">
+            <input
+              type="checkbox"
+              checked={skipThemes}
+              onChange={(event) => setSkipThemes(event.target.checked)}
+            />
+            Omitir opening y ending
+          </label>
         </div>
         <div className="actions-row">
           <button
             type="button"
             className="btn btn--primary"
-            onClick={handleBuild}
+            onClick={() => void handleBuild(true)}
             disabled={!episodeId || building || buildActive}
+            title="Analiza el episodio si hace falta, elige los mejores momentos y exporta los MP4"
           >
-            {buildActive ? "Construyendo…" : `Construir candidatos (${targetSeconds} s)`}
+            {buildActive ? "Trabajando…" : `Crear ${topN} Shorts automáticamente`}
+          </button>
+          <button
+            type="button"
+            className="btn"
+            onClick={() => void handleBuild(false)}
+            disabled={!episodeId || building || buildActive}
+            title="Solo propone candidatos de un episodio ya analizado, sin exportarlos"
+          >
+            Solo proponer candidatos ({targetSeconds} s)
           </button>
           {!episode ? null : (
             <span className="muted">
@@ -390,14 +405,14 @@ export function ShortsBuilderView() {
       {!episodeId ? (
         <EmptyState
           title="Selecciona un episodio"
-          description="Los candidatos se construyen a partir del análisis de la Fase 3 (escenas, movimiento, semántica y diálogo)."
+          description="El modo automático analiza el episodio, elige los mejores momentos y los exporta listos para revisar."
         />
       ) : loadingCandidates && candidates.length === 0 ? (
         <div className="center"><Spinner /></div>
       ) : candidates.length === 0 ? (
         <EmptyState
           title="Sin candidatos todavía"
-          description="Configura la duración objetivo y pulsa «Construir candidatos»."
+          description="Pulsa «Crear Shorts automáticamente» para analizar el episodio y exportar los mejores momentos."
         />
       ) : (
         <div className="builder-layout">
@@ -464,78 +479,14 @@ export function ShortsBuilderView() {
                   <ErrorBanner error={detail.candidate.error_message} />
                 ) : null}
 
-                {detail.candidate.has_preview_video ? (
-                  <VideoPlayer
-                    src={api.getShortVideoUrl(detail.candidate.id)}
-                    vttUrl={detail.subtitles?.available ? api.getShortVttUrl(detail.candidate.id) : null}
-                    poster={detail.candidate.thumbnail_url}
-                    title={`Vista previa · ${formatSecondsShort(detail.candidate.duration_seconds)} · 720×1280`}
-                  />
-                ) : (
-                  <p className="muted center">
-                    Genera la vista previa para reproducir el clip real (recorte 9:16 + subtítulos).
-                  </p>
-                )}
-
-                <div className="detail-tabs">
-                  {DETAIL_TABS.map((tab) => (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      className={`tab ${detailTab === tab.id ? "tab--active" : ""}`}
-                      onClick={() => setDetailTab(tab.id)}
-                    >
-                      {tab.label}
-                    </button>
-                  ))}
-                </div>
-
-                {detailTab === "breakdown" ? (
-                  <ShortScoreBreakdown breakdown={detail.candidate.score_breakdown} />
-                ) : null}
-                {detailTab === "subtitles" ? (
-                  <SubtitleStyleEditor detail={detail} onSaved={setDetail} />
-                ) : null}
-                {detailTab === "reframe" ? (
-                  <ReframeEditor detail={detail} onSaved={setDetail} />
-                ) : null}
-                {detailTab === "scenes" ? (
-                  <div className="scenes-cutlist">
-                    <h4>Puntos de corte</h4>
-                    <ul>
-                      {detail.cut_points.map((point) => (
-                        <li key={point.kind}>
-                          <strong>{point.kind === "start" ? "Inicio" : "Fin"}:</strong>{" "}
-                          {point.seconds.toFixed(2)} s (original {point.original_seconds.toFixed(2)} ·
-                          confianza {Math.round(point.confidence * 100)}%) — {point.reason}
-                        </li>
-                      ))}
-                    </ul>
-                    <h4>Escenas agrupadas ({detail.scenes.length})</h4>
-                    <ul className="scenes-cutlist__scenes">
-                      {detail.scenes.map((scene) => (
-                        <li key={scene.scene_id}>
-                          #{scene.position + 1} · {formatSecondsShort(scene.start_seconds ?? 0)}–
-                          {formatSecondsShort(scene.end_seconds ?? 0)} · contribución{" "}
-                          {scene.contribution.toFixed(1)}
-                        </li>
-                      ))}
-                    </ul>
-                    {detail.config ? (
-                      <p className="muted">
-                        Objetivo: {detail.config.target_seconds} s · límites {detail.config.min_seconds}–
-                        {detail.config.max_seconds} s
-                      </p>
-                    ) : null}
-                  </div>
-                ) : null}
+                <ShortWorkspace key={detail.candidate.id} detail={detail} onSaved={handleSaved} />
               </div>
             </div>
           ) : (
             <div className="builder-layout__detail">
               <EmptyState
                 title="Elige un candidato"
-                description="Verás su desglose de puntuación, subtítulos, encuadre y el reproductor."
+                description="Podrás reproducirlo y editar montaje, subtítulos y encuadre."
               />
             </div>
           )}

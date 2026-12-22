@@ -6,34 +6,20 @@ import { ErrorBanner } from "../components/ErrorBanner";
 import { ProgressBar } from "../components/ProgressBar";
 import { Spinner } from "../components/Spinner";
 import {
-  ReframeEditor,
-  SubtitleStyleEditor,
-} from "../components/shorts/ShortEditors";
-import {
   ShortCandidateCard,
   shortStatusLabel,
 } from "../components/shorts/ShortCandidateCard";
-import { ShortScoreBreakdown } from "../components/shorts/ShortScoreBreakdown";
-import { VideoPlayer } from "../components/shorts/VideoPlayer";
+import { ShortWorkspace } from "../components/shorts/ShortWorkspace";
 import { useEpisodes } from "../hooks/useEpisodes";
 import { useTasks } from "../hooks/useTasks";
-import { formatSecondsShort } from "../lib/format";
-
-type LibraryTab = "breakdown" | "subtitles" | "reframe";
 
 const STATUS_FILTERS: ReadonlyArray<{ id: string; label: string }> = [
   { id: "", label: "Todos" },
   { id: "candidate", label: "Candidatos" },
   { id: "preview_pending", label: "Vista previa pendiente" },
   { id: "preview_ready", label: "Vista previa lista" },
-  { id: "ready_to_export", label: "Listos para exportar" },
+  { id: "ready_to_export", label: "Exportados" },
   { id: "error", label: "Con error" },
-];
-
-const LIBRARY_TABS: ReadonlyArray<{ id: LibraryTab; label: string }> = [
-  { id: "breakdown", label: "Puntuación" },
-  { id: "subtitles", label: "Subtítulos" },
-  { id: "reframe", label: "Encuadre 9:16" },
 ];
 
 function isTaskActive(task: Task | null | undefined): boolean {
@@ -51,7 +37,6 @@ export function MyShortsView() {
   const [error, setError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<ShortDetail | null>(null);
-  const [tab, setTab] = useState<LibraryTab>("breakdown");
   const [renderTask, setRenderTask] = useState<Task | null>(null);
 
   const episodes = useEpisodes({ projectId: null, status: "ready", q: "", limit: 200, offset: 0 });
@@ -89,6 +74,14 @@ export function MyShortsView() {
     }
   }, []);
 
+  const handleSaved = useCallback(
+    (saved: ShortDetail) => {
+      setDetail(saved);
+      void load();
+    },
+    [load],
+  );
+
   useEffect(() => {
     if (!selectedId) {
       setDetail(null);
@@ -104,7 +97,8 @@ export function MyShortsView() {
 
   useEffect(() => {
     const statusNow = liveRenderTask?.status ?? null;
-    if (statusNow === "completed" && selectedId) {
+    if (statusNow === "failed" && liveRenderTask?.error) setError(liveRenderTask.error);
+    if (statusNow && statusNow !== "running" && statusNow !== "queued" && selectedId) {
       void refreshDetail(selectedId);
       void load();
     }
@@ -154,20 +148,6 @@ export function MyShortsView() {
     try {
       await api.deleteShort(candidate.id);
       if (selectedId === candidate.id) setSelectedId(null);
-      await load();
-    } catch (err) {
-      setError(toApiError(err).message);
-    }
-  };
-
-  const changeDuration = async (candidate: ShortCandidate, target: number) => {
-    try {
-      await api.updateShort(candidate.id, {
-        target_seconds: target,
-        min_seconds: Math.min(15, Math.max(5, Math.round(target / 4))),
-        max_seconds: Math.min(240, Math.round(target * 1.5)),
-      });
-      await refreshDetail(candidate.id);
       await load();
     } catch (err) {
       setError(toApiError(err).message);
@@ -297,53 +277,7 @@ export function MyShortsView() {
                   <ErrorBanner error={detail.candidate.error_message} />
                 ) : null}
 
-                {detail.candidate.has_preview_video ? (
-                  <VideoPlayer
-                    src={api.getShortVideoUrl(detail.candidate.id)}
-                    vttUrl={detail.subtitles?.available ? api.getShortVttUrl(detail.candidate.id) : null}
-                    poster={detail.candidate.thumbnail_url}
-                    title={`Vista previa · ${formatSecondsShort(detail.candidate.duration_seconds)}`}
-                  />
-                ) : (
-                  <p className="muted center">
-                    Este Short no tiene vista previa generada todavía.
-                  </p>
-                )}
-
-                <div className="detail-header detail-header--secondary">
-                  <span className="muted">Cambiar duración:</span>
-                  {[30, 45, 60, 75, 90].map((seconds) => (
-                    <button
-                      key={seconds}
-                      type="button"
-                      className={`btn btn--sm ${detail.config?.target_seconds === seconds ? "btn--primary" : "btn--ghost"}`}
-                      onClick={() => changeDuration(detail.candidate, seconds)}
-                    >
-                      {seconds} s
-                    </button>
-                  ))}
-                </div>
-
-                <div className="detail-tabs">
-                  {LIBRARY_TABS.map((libraryTab) => (
-                    <button
-                      key={libraryTab.id}
-                      type="button"
-                      className={`tab ${tab === libraryTab.id ? "tab--active" : ""}`}
-                      onClick={() => setTab(libraryTab.id)}
-                    >
-                      {libraryTab.label}
-                    </button>
-                  ))}
-                </div>
-
-                {tab === "breakdown" ? (
-                  <ShortScoreBreakdown breakdown={detail.candidate.score_breakdown} />
-                ) : null}
-                {tab === "subtitles" ? (
-                  <SubtitleStyleEditor detail={detail} onSaved={setDetail} />
-                ) : null}
-                {tab === "reframe" ? <ReframeEditor detail={detail} onSaved={setDetail} /> : null}
+                <ShortWorkspace key={detail.candidate.id} detail={detail} onSaved={handleSaved} />
 
                 {detail.exports.length > 0 ? (
                   <div className="exports-history">

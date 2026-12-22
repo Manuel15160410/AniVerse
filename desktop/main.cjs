@@ -95,6 +95,11 @@ function startBackend() {
   backendProcess.stderr?.on("data", (chunk) =>
     process.stderr.write(`[backend] ${chunk}`)
   );
+  // Sin este manejador, un Python inexistente cerraría la aplicación.
+  backendProcess.on("error", (error) => {
+    console.error("[aniverse] no se pudo ejecutar el backend:", error.message);
+    backendProcess = null;
+  });
   backendProcess.on("exit", (code) => {
     console.log(`[aniverse] backend terminó (código ${code})`);
     backendProcess = null;
@@ -203,6 +208,18 @@ ipcMain.handle("aniverse:pick-video", async () => {
   });
   if (result.canceled || result.filePaths.length === 0) return null;
   return result.filePaths[0];
+});
+
+ipcMain.handle("aniverse:pick-audio", async () => {
+  if (!mainWindow) return null;
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: "Selecciona la música de fondo",
+    properties: ["openFile"],
+    filters: [
+      { name: "Audio", extensions: ["mp3", "wav", "m4a", "aac", "flac", "ogg", "opus"] },
+    ],
+  });
+  return result.canceled ? null : (result.filePaths[0] ?? null);
 });
 
 app.on("second-instance", () => {

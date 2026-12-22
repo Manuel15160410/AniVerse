@@ -147,6 +147,7 @@ class TransNetV2Detector:
                 and predictions[index - 1] < _THRESHOLD
                 and (index / video_fps) - last_cut >= _MIN_CUT_GAP_SECONDS
             ):
-                cuts.append(round(index / video_fps, 3))
+                # El pico marca el ÚLTIMO fotograma del plano saliente.
+                cuts.append(round((index + 1) / video_fps, 3))
                 last_cut = index / video_fps
         return cuts

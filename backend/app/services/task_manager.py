@@ -19,7 +19,7 @@ import logging
 from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 from app.core.errors import AppError
-from app.db.models import Task, TaskEvent, utcnow
+from app.db.models import Episode, Task, TaskEvent, utcnow
 from app.schemas.tasks import TaskRead
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -167,6 +167,12 @@ class TaskManager:
                 task.status = "canceled"
                 task.error = "Cancelada por el usuario."
                 task.finished_at = utcnow()
+                if task.type == "import_episode" and task.episode_id:
+                    # El trabajo no llegará a ejecutarse: cerrar aquí su episodio.
+                    episode = session.get(Episode, task.episode_id)
+                    if episode is not None:
+                        episode.status = "error"
+                        episode.error_message = "Importación cancelada por el usuario."
                 session.commit()
                 snapshot = task_to_dict(task)
                 self._set_cancel_flag(task_id)

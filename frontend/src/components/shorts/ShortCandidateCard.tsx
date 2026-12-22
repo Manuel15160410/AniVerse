@@ -1,11 +1,12 @@
 import type { ShortCandidate } from "../../api/types";
+import { api } from "../../api/client";
 import { formatSecondsShort } from "../../lib/format";
 
 const STATUS_LABELS: Record<string, { label: string; className: string }> = {
   candidate: { label: "Candidato", className: "badge--neutral" },
   preview_pending: { label: "Vista previa pendiente", className: "badge--warn" },
   preview_ready: { label: "Vista previa generada", className: "badge--info" },
-  ready_to_export: { label: "Listo para exportar", className: "badge--ok" },
+  ready_to_export: { label: "Exportado", className: "badge--ok" },
   error: { label: "Error de procesamiento", className: "badge--error" },
 };
 
@@ -43,7 +44,7 @@ export function ShortCandidateCard({
     >
       <div className="short-card__thumb">
         {candidate.thumbnail_url ? (
-          <img src={candidate.thumbnail_url} alt={`Miniatura de ${candidate.title}`} loading="lazy" />
+          <img src={api.mediaUrl(candidate.thumbnail_url) ?? undefined} alt={`Miniatura de ${candidate.title}`} loading="lazy" />
         ) : (
           <div className="short-card__thumb-placeholder" aria-hidden="true">
             🎬

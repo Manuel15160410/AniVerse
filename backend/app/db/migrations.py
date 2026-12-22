@@ -11,6 +11,8 @@ Diseño:
 - 0003 = Fase 4 (constructor de Shorts: candidatos, escenas asociadas, puntos
   de corte, configuración, subtítulos, reencuadre, renders, exportaciones).
 
+- 0004 = tiempos por palabra en la transcripción (columna nueva).
+
 Seguridad de datos: ANTES de aplicar cualquier migración pendiente se copia la
 base (backup con marca de tiempo) a ``data/backups/`` y se comprueba la
 versión del esquema. Las migraciones son aditivas: conservan episodios,
@@ -90,6 +92,15 @@ def _m0003_fase4(engine: Engine) -> None:
             m.ShortsConfig.__table__,
         ],
     )
+
+
+@_migration("0004", "tiempos_por_palabra")
+def _m0004_words(engine: Engine) -> None:
+    # Una base nueva ya nace con la columna (0002 usa los modelos actuales).
+    with engine.begin() as conn:
+        columns = {row[1] for row in conn.execute(text("PRAGMA table_info(transcript_segments)"))}
+        if "words_json" not in columns:
+            conn.execute(text("ALTER TABLE transcript_segments ADD COLUMN words_json JSON"))
 
 
 def _backup_before_migration(engine: Engine) -> Path | None:

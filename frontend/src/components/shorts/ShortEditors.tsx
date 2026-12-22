@@ -1,5 +1,5 @@
-import { useState } from "react";
-import type { ShortDetail } from "../../api/types";
+import { useEffect, useState } from "react";
+import type { ShortDetail, ShortUpdatePayload } from "../../api/types";
 import { api } from "../../api/client";
 
 export interface SubtitleStyleState {
@@ -15,12 +15,37 @@ export interface SubtitleStyleState {
   alignment: number;
   margin_v: number;
   max_chars_per_line: number;
+  animation: string;
+  words_per_group: number;
+  uppercase: boolean;
+  highlight_colour: string;
 }
 
 const ALIGNMENT_OPTIONS: ReadonlyArray<{ value: number; label: string }> = [
   { value: 8, label: "Arriba centro" },
   { value: 2, label: "Abajo centro" },
   { value: 5, label: "Centro" },
+];
+
+const PHRASES = { animation: "none", uppercase: false, bold: true, border_style: 1, margin_v: 340 };
+
+const STYLE_PRESETS: ReadonlyArray<{ label: string; style: Partial<SubtitleStyleState> }> = [
+  {
+    label: "Palabra a palabra",
+    style: {
+      font_name: "Poppins", font_size: 116, bold: true, primary_colour: "&H00FFFFFF",
+      outline_colour: "&H00000000", highlight_colour: "&H0000FFFF", outline: 6, shadow: 3,
+      border_style: 1, alignment: 2, margin_v: 658, animation: "words", words_per_group: 3, uppercase: true,
+    },
+  },
+  {
+    label: "Frases clásicas",
+    style: { ...PHRASES, font_name: "Arial", font_size: 58, primary_colour: "&H00FFFFFF", outline_colour: "&H00000000", outline: 3, shadow: 1 },
+  },
+  {
+    label: "Frases en amarillo",
+    style: { ...PHRASES, font_name: "Trebuchet MS", font_size: 68, primary_colour: "&H0000E5FF", outline_colour: "&H00000000", outline: 5, shadow: 1 },
+  },
 ];
 
 /**
@@ -50,7 +75,12 @@ export function SubtitleStyleEditor({
     alignment: Number(style.alignment ?? 2),
     margin_v: Number(style.margin_v ?? 340),
     max_chars_per_line: Number(style.max_chars_per_line ?? 34),
+    animation: style.animation ?? "none",
+    words_per_group: Number(style.words_per_group ?? 3),
+    uppercase: Boolean(style.uppercase ?? false),
+    highlight_colour: style.highlight_colour ?? "&H0000FFFF",
   });
+  const [enabled, setEnabled] = useState(subtitle?.enabled ?? true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -74,7 +104,7 @@ export function SubtitleStyleEditor({
     setError(null);
     try {
       await api.updateShort(detail.candidate.id, {
-        subtitle_enabled: true,
+        subtitle_enabled: enabled,
         subtitle_style: { ...state },
       });
       const refreshed = await api.getShort(detail.candidate.id);
@@ -89,12 +119,24 @@ export function SubtitleStyleEditor({
   return (
     <div className="subtitle-editor">
       <p className="muted subtitle-editor__note">
-        {subtitle.note}{" "}
+        {subtitle.language ? subtitle.note : "Subtítulos escritos a mano."}{" "}
         {subtitle.low_confidence_count > 0
           ? `${subtitle.low_confidence_count} fragmento(s) de baja confianza marcados con (?) — no se presentan como confirmados.`
-          : "Transcripción de confianza razonable."}
+          : null}
       </p>
+      <h4>Estilo</h4>
+      <div className="actions-row">
+        {STYLE_PRESETS.map((preset) => (
+          <button key={preset.label} type="button" className="btn btn--ghost btn--sm" onClick={() => update(preset.style)}>
+            {preset.label}
+          </button>
+        ))}
+      </div>
       <div className="form-grid">
+        <label className="checkbox">
+          <input type="checkbox" checked={enabled} onChange={(event) => setEnabled(event.target.checked)} />
+          Mostrar subtítulos en el vídeo
+        </label>
         <label>
           Tipografía
           <select
@@ -102,7 +144,7 @@ export function SubtitleStyleEditor({
             onChange={(event) => update({ font_name: event.target.value })}
           >
             <option value="Arial">Arial</option>
-            <option value="Montserrat">Montserrat</option>
+            <option value="Poppins">Poppins</option>
             <option value="Verdana">Verdana</option>
             <option value="Trebuchet MS">Trebuchet MS</option>
             <option value="Impact">Impact</option>
@@ -136,7 +178,7 @@ export function SubtitleStyleEditor({
           <input
             type="range"
             min={60}
-            max={900}
+            max={1500}
             step={10}
             value={state.margin_v}
             onChange={(event) => update({ margin_v: Number(event.target.value) })}
@@ -160,6 +202,33 @@ export function SubtitleStyleEditor({
             max={6}
             value={state.shadow}
             onChange={(event) => update({ shadow: Number(event.target.value) })}
+          />
+        </label>
+        <label className="checkbox">
+          <input
+            type="checkbox"
+            checked={state.animation === "words"}
+            onChange={(event) => update({ animation: event.target.checked ? "words" : "none" })}
+          />
+          Resaltar la palabra que suena
+        </label>
+        <label className="checkbox">
+          <input
+            type="checkbox"
+            checked={state.uppercase}
+            onChange={(event) => update({ uppercase: event.target.checked })}
+          />
+          Mayúsculas
+        </label>
+        <label>
+          Palabras a la vez ({state.words_per_group})
+          <input
+            type="range"
+            min={1}
+            max={6}
+            disabled={state.animation !== "words"}
+            value={state.words_per_group}
+            onChange={(event) => update({ words_per_group: Number(event.target.value) })}
           />
         </label>
         <label>
@@ -196,6 +265,14 @@ export function SubtitleStyleEditor({
             type="color"
             value={assColourToHex(state.primary_colour)}
             onChange={(event) => update({ primary_colour: hexToAssColour(event.target.value, state.primary_colour) })}
+          />
+        </label>
+        <label>
+          Palabra actual
+          <input
+            type="color"
+            value={assColourToHex(state.highlight_colour)}
+            onChange={(event) => update({ highlight_colour: hexToAssColour(event.target.value, state.highlight_colour) })}
           />
         </label>
         <label>
@@ -270,25 +347,38 @@ export function ReframeEditor({
   const [mode, setMode] = useState(reframe?.mode ?? "center");
   const [xOffset, setXOffset] = useState(reframe?.x_offset ?? 0);
   const [yOffset, setYOffset] = useState(reframe?.y_offset ?? 0);
+  const duration = detail.candidate.duration_seconds;
+  const [at, setAt] = useState(Math.round((duration / 2) * 10) / 10);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // Cada fotograma lo renderiza FFmpeg: se espera a que paren los controles.
+  const buildFrameUrl = () =>
+    api.getShortFramePreviewUrl(detail.candidate.id, {
+      mode,
+      x_offset: xOffset,
+      y_offset: yOffset,
+      at,
+      v: `${detail.candidate.start_seconds}-${detail.edit.color}-${detail.edit.remaster}`,
+    });
+  const [frameUrl, setFrameUrl] = useState(buildFrameUrl);
+  const nextFrameUrl = buildFrameUrl();
+  useEffect(() => {
+    const timer = window.setTimeout(() => setFrameUrl(nextFrameUrl), 300);
+    return () => window.clearTimeout(timer);
+  }, [nextFrameUrl]);
 
   if (!reframe) {
     return <p className="muted">Este candidato aún no tiene configuración de reencuadre.</p>;
   }
 
-  const frameUrl = api.getShortFramePreviewUrl(detail.candidate.id, {
-    mode,
-    x_offset: xOffset,
-    y_offset: yOffset,
-  });
 
   const save = async () => {
     setSaving(true);
     setError(null);
     try {
       await api.updateShort(detail.candidate.id, {
-        reframe_mode: mode as "center" | "smart" | "blur" | "manual",
+        reframe_mode: mode as ShortUpdatePayload["reframe_mode"],
         x_offset: xOffset,
         y_offset: yOffset,
       });
@@ -311,11 +401,23 @@ export function ReframeEditor({
         <label>
           Modo
           <select value={mode} onChange={(event) => setMode(event.target.value)}>
+            <option value="framed">Marco con barras negras (sigue la acción)</option>
             <option value="center">Centrado (recorte)</option>
-            <option value="smart">Inteligente (centro de movimiento)</option>
+            <option value="smart">Pantalla completa (sigue la acción)</option>
             <option value="blur">Fondo desenfocado (sin recorte)</option>
             <option value="manual">Manual (con offsets)</option>
           </select>
+        </label>
+        <label>
+          Momento del clip ({at.toFixed(1)} s)
+          <input
+            type="range"
+            min={0}
+            max={duration}
+            step={0.1}
+            value={at}
+            onChange={(event) => setAt(Number(event.target.value))}
+          />
         </label>
         <label>
           Posición horizontal ({Math.round(xOffset)}%)

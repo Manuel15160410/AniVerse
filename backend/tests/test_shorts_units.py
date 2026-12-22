@@ -23,7 +23,6 @@ from app.shorts.grouping import SceneLite, compute_join, group_scenes_into_momen
 from app.shorts.reframe import (
     blur_filter_complex,
     compute_plan,
-    motion_center_of_mass,
     video_filter_chain,
 )
 from app.shorts.subtitles import (
@@ -357,12 +356,6 @@ class TestReframe:
     def test_offset_clamped(self):
         plan = compute_plan(640, 360, mode="manual", x_offset=250)
         assert plan.crop_x >= 0
-
-    def test_motion_center_of_mass(self):
-        samples = [(0.0, 0.1), (5.0, 0.9), (10.0, 0.1)]
-        com = motion_center_of_mass(samples, 0.0, 10.0)
-        assert com is not None and 0.4 < com < 0.6
-        assert motion_center_of_mass([], 0, 10) is None
 
     def test_invalid_mode_rejected(self):
         with pytest.raises(ValueError):

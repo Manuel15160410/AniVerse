@@ -28,7 +28,7 @@ from app.db.models import ModelRegistry, utcnow
 
 logger = logging.getLogger(__name__)
 
-_HF_BASE = "https://huggingface.co/{repo}/resolve/main/{path}"
+_HF_BASE = "https://huggingface.co/{repo}/resolve/{revision}/{path}"
 
 
 @dataclass(frozen=True)
@@ -36,6 +36,7 @@ class ModelFile:
     path: str  # ruta dentro del repo
     expected_size: int | None  # verificado por HEAD antes de descargar
     output_name: str  # nombre local (misma carpeta del modelo)
+    sha256: str  # huella fijada en el código; la descarga debe coincidir
     download_url: str | None = None  # si se define, URL absoluta (fuera del template HF)
 
 
@@ -43,6 +44,7 @@ class ModelFile:
 class ModelSpec:
     name: str
     repo: str
+    revision: str  # commit fijado: el contenido no puede cambiar por sorpresa
     license: str
     license_notes: str
     source_url: str
@@ -52,21 +54,28 @@ class ModelSpec:
     files: tuple[ModelFile, ...]
 
 
+WHISPER_MODEL = "faster-whisper-large-v3-turbo"
+#: Modelo anterior: se aprovecha si ya estaba descargado y falta el nuevo.
+LEGACY_WHISPER_MODEL = "faster-whisper-medium"
+
+
 MODEL_CATALOG: tuple[ModelSpec, ...] = (
     ModelSpec(
         name="transnetv2",
         repo="elya5/transnetv2",
+        revision="e1cfcb717af91e41ffb84b5fd851505682c576ee",
         license="MIT",
         license_notes="Conversión ONNX del repo original soCzech/TransNetV2 (MIT).",
         source_url="https://huggingface.co/elya5/transnetv2",
         runtime="onnxruntime (DirectML/CPU)",
         memory_requirement_mb=400,
         purpose="Detección de cortes de cámara.",
-        files=(ModelFile("transnetv2.onnx", 31_300_000, "transnetv2.onnx"),),
+        files=(ModelFile("transnetv2.onnx", 31_300_000, "transnetv2.onnx", "c4d54a682bace32f25136ef83ca2c9d403e8f8193775efeb995172a0d95a8e0c"),),
     ),
     ModelSpec(
         name="wd14-vit-v3",
         repo="SmilingWolf/wd-vit-tagger-v3",
+        revision="7f6b584d0bd3f55c4531f14ba3d4761b2bccdc0f",
         license="Apache-2.0",
         license_notes="Pesos marcados Apache-2.0 en la model card; entrenado con Danbooru (procedencia de datos no aclarada por el autor).",
         source_url="https://huggingface.co/SmilingWolf/wd-vit-tagger-v3",
@@ -74,13 +83,14 @@ MODEL_CATALOG: tuple[ModelSpec, ...] = (
         memory_requirement_mb=800,
         purpose="Etiquetas visuales anime (general/personaje/acción).",
         files=(
-            ModelFile("model.onnx", 378_536_310, "model.onnx"),
-            ModelFile("selected_tags.csv", 308_468, "selected_tags.csv"),
+            ModelFile("model.onnx", 378_536_310, "model.onnx", "35f23693620b668f4d53fd3c62bf65e40af739bc52c7eb0fbc49258b58d065b6"),
+            ModelFile("selected_tags.csv", 308_468, "selected_tags.csv", "298633d94d0031d2081c0893f29c82eab7f0df00b08483ba8f29d1e979441217"),
         ),
     ),
     ModelSpec(
         name="siglip-base-16-224",
         repo="Xenova/siglip-base-patch16-224",
+        revision="4649052661e53c7000355844105f8a1792088239",
         license="Apache-2.0",
         license_notes="Conversión ONNX del modelo Google SigLIP base (Apache-2.0).",
         source_url="https://huggingface.co/Xenova/siglip-base-patch16-224",
@@ -88,31 +98,34 @@ MODEL_CATALOG: tuple[ModelSpec, ...] = (
         memory_requirement_mb=1200,
         purpose="Señales semánticas relativas por categoría.",
         files=(
-            ModelFile("onnx/vision_model.onnx", 371_819_850, "vision_model.onnx"),
-            ModelFile("onnx/text_model.onnx", 441_332_132, "text_model.onnx"),
-            ModelFile("tokenizer.json", 2_398_744, "tokenizer.json"),
-            ModelFile("preprocessor_config.json", 368, "preprocessor_config.json"),
+            ModelFile("onnx/vision_model.onnx", 371_819_850, "vision_model.onnx", "f89d41bac7f4d4b87e010a467d93f98689d708916ed22f5a07f96fdfa26f475f"),
+            ModelFile("onnx/text_model.onnx", 441_332_132, "text_model.onnx", "3aa7fdbd20eaa8740cce17bf82913de641fcb632a768fed59f661cdcd0c32553"),
+            ModelFile("tokenizer.json", 2_398_744, "tokenizer.json", "4a17c975210be5ab4c36b47d8dae4eefb866dbfb1e676e394aad85dc30a3ae08"),
+            ModelFile("preprocessor_config.json", 368, "preprocessor_config.json", "21ee046a8a52a65e5f9c177bf840bfb39ea66c9c54cf2760630efd58e0a3ec80"),
         ),
     ),
     ModelSpec(
-        name="faster-whisper-medium",
-        repo="Systran/faster-whisper-medium",
+        name="faster-whisper-large-v3-turbo",
+        repo="deepdml/faster-whisper-large-v3-turbo-ct2",
+        revision="4df90f75321148c3a29a9e2351b7ddf8f5b115a8",
         license="MIT",
-        license_notes="Modelo Whisper (MIT) en formato CTranslate2 por SYSTRAN.",
-        source_url="https://huggingface.co/Systran/faster-whisper-medium",
+        license_notes="Whisper large-v3-turbo de OpenAI (MIT) convertido a CTranslate2.",
+        source_url="https://huggingface.co/deepdml/faster-whisper-large-v3-turbo-ct2",
         runtime="CTranslate2 CPU int8",
-        memory_requirement_mb=1600,
+        memory_requirement_mb=1800,
         purpose="Transcripción local con timestamps (idioma original).",
         files=(
-            ModelFile("config.json", 2_257, "config.json"),
-            ModelFile("model.bin", 1_527_906_378, "model.bin"),
-            ModelFile("tokenizer.json", 2_203_239, "tokenizer.json"),
-            ModelFile("vocabulary.txt", 459_861, "vocabulary.txt"),
+            ModelFile("config.json", 2_263, "config.json", "b0253ea6c0d3bea6b1e19e91a02acfd3b53f4467362efcb5a3e6b16c9b3a9b7e"),
+            ModelFile("model.bin", 1_617_884_929, "model.bin", "e76620f83d5f5b69efd3d87e3dc180c1bd21df9fbebacfd4335e5e1efcc018da"),
+            ModelFile("preprocessor_config.json", 340, "preprocessor_config.json", "7ccc62c6f2765af1f3b46c00c9b5894426835a05021c8b9c01eecb6dfb542711"),
+            ModelFile("tokenizer.json", 2_710_337, "tokenizer.json", "297b13372ac43916285644fb9687add3cc62ee2a1adb60da3dc25cc94c1871fd"),
+            ModelFile("vocabulary.json", 1_068_114, "vocabulary.json", "c69260f2ab26d659b7c398f9a2b2b48ed0df16c3b47d7326782fd9cba71690c1"),
         ),
     ),
     ModelSpec(
         name="silero-vad",
         repo="snakers4/silero-vad (GitHub raw)",
+        revision="446da2ad95fc90d67a3b12e12ea3f5410b9b3ec4",
         license="MIT",
         license_notes="Código y pesos MIT (snakers4/silero-vad). El espejo de Hugging Face devuelve 401; se usa el archivo raw oficial del repositorio GitHub. Alternativa sin descarga: faster-whisper incluye assets/silero_vad_v6.onnx.",
         source_url="https://github.com/snakers4/silero-vad",
@@ -124,7 +137,8 @@ MODEL_CATALOG: tuple[ModelSpec, ...] = (
                 "src/silero_vad/data/silero_vad.onnx",
                 2_204_103,
                 "silero_vad.onnx",
-                download_url="https://github.com/snakers4/silero-vad/raw/master/src/silero_vad/data/silero_vad.onnx",
+                "f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31",
+                download_url="https://raw.githubusercontent.com/snakers4/silero-vad/446da2ad95fc90d67a3b12e12ea3f5410b9b3ec4/src/silero_vad/data/silero_vad.onnx",
             ),
         ),
     ),
@@ -249,7 +263,7 @@ def download_model(settings: Settings, name: str, *, progress=None) -> dict:  # 
     directory.mkdir(parents=True, exist_ok=True)
 
     total_expected = sum(file.expected_size or 0 for file in spec.files)
-    free = shutil.disk_usage(settings.data_dir).free
+    free = shutil.disk_usage(directory).free
     if free < max(total_expected * 1.2, 500_000_000):
         raise AppError(
             507,
@@ -260,7 +274,7 @@ def download_model(settings: Settings, name: str, *, progress=None) -> dict:  # 
     manifest: dict[str, dict] = {}
     total_size = 0
     for file in spec.files:
-        url = file.download_url or _HF_BASE.format(repo=spec.repo, path=file.path)
+        url = file.download_url or _HF_BASE.format(repo=spec.repo, revision=spec.revision, path=file.path)
         remote_size = _head_size(url)
         if file.expected_size and remote_size and abs(remote_size - file.expected_size) / file.expected_size > 0.01:
             raise AppError(
@@ -283,6 +297,13 @@ def download_model(settings: Settings, name: str, *, progress=None) -> dict:  # 
                 409,
                 "model_size_mismatch",
                 f"Tamaño descargado de {file.path} ({actual} B) no coincide con el esperado.",
+            )
+        if digest.hexdigest() != file.sha256:
+            partial.unlink(missing_ok=True)
+            raise AppError(
+                409,
+                "model_hash_mismatch",
+                f"La huella SHA-256 de {file.path} no coincide con la esperada: descarga descartada.",
             )
         partial.replace(destination)
         manifest[file.output_name] = {"size": actual, "sha256": digest.hexdigest(), "repo_path": file.path}
@@ -348,7 +369,7 @@ def ensure_defaults(db: Session) -> None:
                 },
                 options_json={
                     "language": "auto",
-                    "whisper_model": "faster-whisper-medium",
+                    "whisper_model": WHISPER_MODEL,
                     "whisper_compute": "int8",
                     "scene_detector": "auto",
                 },

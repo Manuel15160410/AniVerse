@@ -14,10 +14,16 @@ Reglas del proyecto:
 
 from __future__ import annotations
 
+import difflib
+import re
+import textwrap
 from dataclasses import dataclass, field
 
 MAX_LINES = 2
 DEFAULT_CHARS_PER_LINE = 34
+
+_FONT_PATTERN = re.compile(r"[\w .\-]{1,60}")
+_COLOUR_PATTERN = re.compile(r"&H[0-9A-Fa-f]{8}")
 MAX_CUE_SECONDS = 5.0
 MIN_CUE_SECONDS = 0.9
 
@@ -41,10 +47,32 @@ class SubtitleStyle:
     margin_h: int = 60
     max_chars_per_line: int = DEFAULT_CHARS_PER_LINE
     max_lines: int = MAX_LINES
+    #: "words" = pocas palabras a la vez, resaltando la que suena.
+    animation: str = "none"
+    words_per_group: int = 3
+    uppercase: bool = False
+    highlight_colour: str = "&H0000FFFF"  # amarillo
+
+    @classmethod
+    def for_shorts(cls) -> "SubtitleStyle":
+        """Estilo inicial de los Shorts nuevos."""
+        return cls(
+            font_name="Poppins", font_size=116, bold=True, outline=6.0, shadow=3.0,
+            margin_v=658, animation="words", uppercase=True,
+        )
 
     def validate(self) -> None:
+        if not _FONT_PATTERN.fullmatch(str(self.font_name)):
+            raise ValueError("nombre de fuente no válido.")
+        for colour in (self.primary_colour, self.outline_colour, self.shadow_colour, self.back_colour, self.highlight_colour):
+            if not _COLOUR_PATTERN.fullmatch(str(colour)):
+                raise ValueError(f"color ASS inválido: {colour}")
         if not 1 <= int(self.alignment) <= 9:
             raise ValueError("alignment ASS inválido (1-9).")
+        if self.animation not in ("none", "words"):
+            raise ValueError("animation debe ser none o words.")
+        if not 1 <= int(self.words_per_group) <= 6:
+            raise ValueError("words_per_group debe estar entre 1 y 6.")
         if self.border_style not in (1, 3):
             raise ValueError("border_style debe ser 1 (contorno) o 3 (fondo).")
         if not 1 <= self.max_lines <= 3:
@@ -88,11 +116,20 @@ def collect_cues_for_window(
             continue
         overlap_start = max(start, clip_start)
         overlap_end = min(end, clip_end)
-        if overlap_end - overlap_start < 0.2:
+        # Un roce con el borde sobra; una frase breve entera («¡No!») se queda.
+        if overlap_end - overlap_start < min(0.2, 0.9 * (end - start)) or overlap_end <= overlap_start:
             continue
         total = max(0.05, end - start)
         fraction = (overlap_end - overlap_start) / total
-        shown = text if fraction >= 0.85 else _trim_to_fraction(text, fraction)
+        words = (row.get("words") if isinstance(row, dict) else getattr(row, "words_json", None)) or []
+        if fraction >= 0.999:
+            shown = text
+        elif words:  # solo lo que de verdad se oye dentro del clip
+            shown = " ".join(
+                word for a, b, word in words if clip_start - 0.1 <= a and (a + b) / 2 <= clip_end
+            )
+        else:
+            shown = text if fraction >= 0.85 else _trim_to_fraction(text, fraction)
         if not shown:
             continue
         cues.append(
@@ -124,16 +161,17 @@ def _split_text(text: str, max_chars: int, max_lines: int) -> list[str]:
     if len(text) <= max_chars * max_lines:
         return [text]
     pieces: list[str] = []
-    import re
-
     sentences = re.split(r"(?<=[.!?…。！？])\s+", text)
     buffer = ""
     for sentence in sentences:
+        if buffer and len(sentence) > max_chars * max_lines:
+            pieces.append(buffer)  # antes que los trozos de la frase siguiente
+            buffer = ""
         while len(sentence) > max_chars * max_lines:
             head = sentence[: max_chars * max_lines]
             comma = head.rfind(",")
             space = head.rfind(" ")
-            cut = comma if comma > max_chars else space
+            cut = comma + 1 if comma > max_chars else space
             cut = cut if cut > 10 else max_chars * max_lines
             pieces.append(sentence[:cut].strip())
             sentence = sentence[cut:].strip()
@@ -182,52 +220,62 @@ def normalize_cues(cues: list[SubtitleCue], *, max_chars: int = DEFAULT_CHARS_PE
             )
         )
 
+    return _resolve_overlaps(_paginate(merged, max_chars))
+
+
+def rewrap_cues(cues: list[SubtitleCue], *, max_chars: int) -> list[SubtitleCue]:
+    """Reparte de nuevo las líneas (cambio de ancho) sin fusionar carteles."""
+    for cue in cues:
+        cue.text = " ".join(cue.text.split())
+    return _resolve_overlaps(_paginate(cues, max_chars))
+
+
+def _paginate(cues: list[SubtitleCue], max_chars: int) -> list[SubtitleCue]:
+    """Reparte cada cartel en páginas de ``MAX_LINES`` líneas sin perder texto."""
     final: list[SubtitleCue] = []
-    for cue in merged:
-        pages = _split_text(cue.text, max_chars, MAX_LINES)
-        if len(pages) <= 1:
-            final.append(_wrap_lines(cue, max_chars))
+    for cue in cues:
+        manual = cue.text.split("\n")
+        if 1 < len(manual) <= MAX_LINES and all(len(line) <= max_chars for line in manual):
+            final.append(cue)  # saltos de línea puestos a mano: se respetan
             continue
+        pages: list[str] = []
+        for piece in _split_text(cue.text, max_chars, MAX_LINES):
+            lines = _balanced_wrap(piece, max_chars)
+            pages += ["\n".join(lines[i : i + MAX_LINES]) for i in range(0, len(lines), MAX_LINES)]
         total_chars = sum(len(page) for page in pages) or 1
-        cursor = cue.start
         span = cue.end - cue.start
-        for order, page in enumerate(pages):
-            share = max(0.4, span * (len(page) / total_chars))
-            start = cursor
-            end = cue.end if order == len(pages) - 1 else min(cue.end, cursor + share)
+        shown = 0
+        for page in pages:
+            start = cue.start + span * shown / total_chars
+            shown += len(page)
             final.append(
                 SubtitleCue(
                     start=round(start, 3),
-                    end=round(end, 3),
+                    end=round(cue.start + span * shown / total_chars, 3),
                     text=page,
                     low_confidence=cue.low_confidence,
                     fragments=list(cue.fragments),
                 )
             )
-            cursor = end
-    return _resolve_overlaps(final)
+    return final
 
 
-def _wrap_lines(cue: SubtitleCue, max_chars: int) -> SubtitleCue:
-    lines: list[str] = []
-    # Respeta saltos de línea ya presentes (p. ej. pistas generadas a mano).
-    for paragraph in cue.text.split("\n"):
-        current = ""
-        for word in paragraph.split():
-            candidate = f"{current} {word}".strip()
-            if len(candidate) <= max_chars or not current:
-                current = candidate
-            else:
-                lines.append(current)
-                current = word
-        if current:
-            lines.append(current)
-    if len(lines) > MAX_LINES:
-        text = " ".join(lines)
-        lines = [text[: max_chars], text[max_chars:]]
-        lines[1] = " ".join(lines[1].split()[: max(1, len(lines[1].split()) - 1)])
-    cue.text = "\n".join(lines)
-    return cue
+def _balanced_wrap(text: str, max_chars: int) -> list[str]:
+    """Como ``_wrap`` pero sin dejar una palabra suelta en la última línea."""
+    lines = _wrap(text, max_chars)
+    if len(lines) < 2:
+        return lines
+    for width in range(max(10, len(text) // len(lines)), max_chars):
+        narrower = _wrap(text, width)
+        if len(narrower) == len(lines):
+            return narrower
+    return lines
+
+
+def _wrap(text: str, max_chars: int) -> list[str]:
+    # El japonés/chino no separa palabras: solo ahí se parte por caracteres.
+    has_cjk = bool(re.search(r"[\u3040-\u30ff\u4e00-\u9fff]", text))
+    return textwrap.wrap(text, max_chars, break_long_words=has_cjk, break_on_hyphens=False)
 
 
 def _resolve_overlaps(cues: list[SubtitleCue]) -> list[SubtitleCue]:
@@ -286,6 +334,156 @@ def render_vtt(cues: list[SubtitleCue]) -> str:
     return "\n".join(blocks).rstrip() + "\n"
 
 
+TimedWord = tuple[float, float, str]
+
+
+def _normalize_word(word: str) -> str:
+    return re.sub(r"[^\w]", "", word).lower()
+
+
+def time_cue_words(
+    cues: list[SubtitleCue], timed_words: list[TimedWord] | None
+) -> list[list[TimedWord]]:
+    """Asigna a cada palabra de los carteles su instante real.
+
+    El texto manda (puede estar editado a mano): se alinea con las palabras de
+    la transcripción y las que no coinciden se reparten según su longitud.
+    """
+    words = [(position, word) for position, cue in enumerate(cues) for word in cue.text.split()]
+    spoken = timed_words or []
+    matcher = difflib.SequenceMatcher(
+        None,
+        [_normalize_word(word) for _, word in words],
+        [_normalize_word(word) for _, _, word in spoken],
+        autojunk=False,
+    )
+    known: dict[int, tuple[float, float]] = {}
+    for block in matcher.get_matching_blocks():
+        for offset in range(block.size):
+            cue = cues[words[block.a + offset][0]]
+            start, end, _ = spoken[block.b + offset]
+            # Si el usuario movió el cartel, sus tiempos mandan.
+            if cue.start - 0.5 <= start <= cue.end:
+                known[block.a + offset] = (start, end)
+
+    result: list[list[TimedWord]] = [[] for _ in cues]
+    index = 0
+    cursor = 0.0
+    for position, cue in enumerate(cues):
+        texts = cue.text.split()
+        total = sum(len(text) + 1 for text in texts) or 1
+        elapsed = 0
+        cursor = max(cursor, cue.start)
+        for text in texts:
+            estimated = cue.start + (cue.end - cue.start) * elapsed / total
+            elapsed += len(text) + 1
+            estimated_end = cue.start + (cue.end - cue.start) * elapsed / total
+            start, end = known.get(index, (estimated, estimated_end))
+            start = max(cursor, start)
+            end = max(start + 0.05, end)
+            result[position].append((start, end, text))
+            cursor = start + 0.08  # ninguna palabra se queda sin mostrarse
+            index += 1
+    return result
+
+
+#: Palabras que piden otra detrás: un grupo no debería acabar en ellas.
+_WEAK_WORDS = frozenset(
+    "a al ante con de del desde el en entre es la las lo los mi mis me muy ni no o para pero por "
+    "porque que se si sin su sus te tan tu tus un una unas unos y ya cada como cuando donde "
+    "the an of to in on at and or but my your his her is are for with that".split()
+)
+_SENTENCE_END = (".", "!", "?", "…")
+
+
+def _shown_word(word: str) -> str:
+    """Como en los Shorts: sin puntos ni comas finales, que solo ensucian."""
+    if word.endswith(("...", "…")):
+        return word
+    return word.rstrip(".,;:") or word
+
+
+def _group_words(words: list[TimedWord], size: int, max_chars: int) -> list[list[TimedWord]]:
+    """Reparte una frase en grupos que se leen de un vistazo.
+
+    Prueba todos los repartos y evita palabras sueltas, grupos que acaban en
+    artículo o preposición y partir después de una coma.
+    """
+    count = len(words)
+    best: list[tuple[float, int]] = [(0.0, 0)] + [(float("inf"), 0)] * count
+    for end in range(1, count + 1):
+        for start in range(max(0, end - size), end):
+            group = [_shown_word(word) for _, _, word in words[start:end]]
+            length = sum(len(word) for word in group) + len(group) - 1
+            if len(group) > 1 and length > max_chars:
+                continue
+            cost = best[start][0] + 1.0
+            if len(group) == 1 and count > 1:
+                cost += 0.6 if length >= 9 else 2.0
+            if end < count and _normalize_word(group[-1]) in _WEAK_WORDS:
+                cost += 1.8
+            if any(word.endswith((",", ";", ":")) for _, _, word in words[start : end - 1]):
+                cost += 0.8
+            if cost < best[end][0]:
+                best[end] = (cost, start)
+    groups: list[list[TimedWord]] = []
+    end = count
+    while end:
+        start = best[end][1]
+        groups.append(words[start:end])
+        end = start
+    return groups[::-1]
+
+
+def _word_events(
+    cues: list[SubtitleCue], style: SubtitleStyle, timed_words: list[TimedWord] | None
+) -> list[str]:
+    """Un evento por palabra: el grupo visible con la palabra actual en color."""
+    # Una frase puede ocupar varios carteles: se agrupa entera.
+    sentences: list[list[TimedWord]] = []
+    for word in (word for words in time_cue_words(cues, timed_words) for word in words):
+        previous = sentences[-1][-1] if sentences else None
+        if (
+            previous is None
+            or word[0] - previous[1] > 0.6
+            or previous[2].rstrip("\"»”)").endswith(_SENTENCE_END)
+        ):
+            sentences.append([])
+        sentences[-1].append(word)
+    # Ancho útil en mayúsculas de Poppins (≈ 0,36 veces el tamaño por letra).
+    usable = 1080 - 2 * int(style.margin_h)
+    max_chars = max(8, int(usable / (0.42 * int(style.font_size))))
+    groups = [
+        group for words in sentences for group in _group_words(words, style.words_per_group, max_chars)
+    ]
+
+    colour = f"&H{style.highlight_colour[-6:]}&"
+    base = f"&H{style.primary_colour[-6:]}&"
+    events: list[str] = []
+    for number, group in enumerate(groups):
+        limit = groups[number + 1][0][0] if number + 1 < len(groups) else float("inf")
+        texts = [
+            _ass_text(word.upper() if style.uppercase else word)
+            # La coma interior se queda: «¡Oh, es imposible…».
+            for word in [*(word for _, _, word in group[:-1]), _shown_word(group[-1][2])]
+        ]
+        for position, (start, end, _) in enumerate(group):
+            # Sin parpadeo entre palabras; el grupo desaparece al callar.
+            until = min(group[position + 1][0] if position + 1 < len(group) else end + 0.25, limit)
+            if until - start < 0.01:
+                continue
+            shown = " ".join(
+                f"{{\\c{colour}}}{text}{{\\c{base}}}" if other == position else text
+                for other, text in enumerate(texts)
+            )
+            # Cada grupo entra con un golpe breve de tamaño.
+            pop = "{\\fscx86\\fscy86\\t(0,90,\\fscx100\\fscy100)}" if position == 0 else ""
+            events.append(
+                f"Dialogue: 0,{_ass_time(start)},{_ass_time(until)},AniVerse,,0,0,0,,{pop}{shown}"
+            )
+    return events
+
+
 _ASS_HEADER = (
     "[Script Info]\n"
     "; AniVerse Shorts Generator — subtítulos locales (sin traducción automática)\n"
@@ -301,13 +499,30 @@ _ASS_HEADER = (
     "BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
     "Style: AniVerse,{font},{size},{primary},&H000000FF,{outline_c},{back_c},{bold},0,0,0,"
     "100,100,0,0,{border_style},{outline},{shadow},{alignment},{margin_h},{margin_h},{margin_v},1\n"
+    "Style: Hook,Barlow Condensed,{hook_size},&H00FFFFFF,&H000000FF,&H00000000,&H60000000,-1,0,0,0,"
+    "100,100,0,0,1,{hook_outline},0,{hook_alignment},50,50,{hook_margin},1\n"
     "\n"
     "[Events]\n"
     "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
 )
 
 
-def render_ass(cues: list[SubtitleCue], style: SubtitleStyle | None = None) -> str:
+def _ass_text(text: str) -> str:
+    """Texto literal: neutraliza las etiquetas y escapes propios de ASS."""
+    clean = text.replace("\\", "/").replace("{", "(").replace("}", ")")
+    return clean.replace("\r", "").replace("\n", "\\N")
+
+
+def render_ass(
+    cues: list[SubtitleCue],
+    style: SubtitleStyle | None = None,
+    *,
+    hook_text: str = "",
+    hook_seconds: float = 3.0,
+    hook_until: float | None = None,
+    framed: bool = False,
+    timed_words: list[TimedWord] | None = None,
+) -> str:
     """ASS con estilo configurable (PlayRes 1080×1920)."""
     style = style or SubtitleStyle()
     style.validate()
@@ -324,14 +539,29 @@ def render_ass(cues: list[SubtitleCue], style: SubtitleStyle | None = None) -> s
         alignment=int(style.alignment),
         margin_h=int(style.margin_h),
         margin_v=int(style.margin_v),
+        # Con marco, el título se apoya en el borde superior de la imagen y crece
+        # hacia arriba, sobre la barra negra; sin marco va sobre la imagen.
+        hook_size=89 if framed else 110,
+        hook_outline=0 if framed else 6,
+        hook_alignment=2 if framed else 8,
+        hook_margin=1626 if framed else 260,
     )
     lines: list[str] = []
+    if style.animation == "words":
+        lines += _word_events(cues, style, timed_words)
+        cues = []
     for cue in cues:
-        text = cue.text.replace("\n", "\\N")
+        text = _ass_text(cue.text.upper() if style.uppercase else cue.text)
         if cue.low_confidence:
             text = f"{{\\i1}}{text}{{\\i0}}"
         lines.append(
             f"Dialogue: 0,{_ass_time(cue.start)},{_ass_time(cue.end)},AniVerse,,0,0,0,,{text}"
+        )
+    if hook_text.strip():
+        fade = "" if hook_until else "{\\fad(150,250)}"
+        lines.append(
+            f"Dialogue: 1,{_ass_time(0)},{_ass_time(hook_until or hook_seconds)},Hook,,0,0,0,,"
+            f"{fade}{_ass_text(hook_text.strip().upper())}"
         )
     return header + "\n".join(lines) + "\n"
 
