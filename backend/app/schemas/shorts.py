@@ -241,6 +241,9 @@ class ShortUpdateRequest(BaseModel):
     normalize_audio: bool | None = None
     fade_seconds: float | None = Field(default=None, ge=0, le=2)
     color: Literal["none", "vivid", "cinematic"] | None = None
+    remaster: bool | None = None
+    music_path: str | None = Field(default=None, max_length=500)  # "" la quita
+    music_volume: float | None = Field(default=None, ge=0, le=1)
     subtitle_enabled: bool | None = None
     subtitle_burned_in: bool | None = None
     subtitle_style: dict[str, Any] | None = None

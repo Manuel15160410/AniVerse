@@ -62,7 +62,11 @@ def build_prompt(
         "diálogo. Puedes sugerir ajustes finos de inicio/fin en segundos (±2.0 máx).\n"
         "Responde SOLO JSON con este formato exacto:\n"
         '{"selection": [{"index": 0, "rank": 1, "reason": "texto breve en español", '
+        '"title": "Goku sorprende a Krilin con su estatura", '
         '"start_adjust": 0.0, "end_adjust": 0.0}], "notes": "resumen breve"}\n'
+        "title: título para YouTube en español, máximo 80 caracteres, que cuente en presente "
+        "QUÉ OCURRE con el personaje al principio, como en el ejemplo; sin hashtags ni emojis. "
+        "Usa solo los personajes y el diálogo dados; si no bastan para saberlo, déjalo vacío.\n"
         f"CANDIDATOS:\n{chr(10).join(entries)}\n"
     )
 
@@ -175,6 +179,7 @@ def validate_review(parsed: dict, draft_count: int) -> tuple[dict | None, str | 
                 "index": index,
                 "rank": rank,
                 "reason": str(entry.get("reason") or "")[:400],
+                "title": " ".join(str(entry.get("title") or "").split())[:90],
                 "start_adjust": start_adjust,
                 "end_adjust": end_adjust,
             }

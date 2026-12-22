@@ -204,10 +204,14 @@ episodio, con la duración y cantidad que elijas.
 
 - **Montaje**: entrada y salida sobre fotogramas reales, texto gancho, velocidad,
   volumen, igualado a −14 LUFS, fundidos, color y fps.
+  También remasteriza (menos ruido, líneas más nítidas; filtros de FFmpeg, no IA) y mezcla
+  **música de fondo** propia, que baja sola cuando hay diálogo.
 - **Subtítulos**: texto y tiempos de cada cartel, y estilos predefinidos.
 - **Encuadre 9:16**: el modo inteligente localiza la acción en cada plano y salta con
   el corte. Mide movimiento, no reconoce caras.
-- **YouTube**: título, descripción y hashtags sugeridos.
+- **YouTube**: título en presente con el personaje delante («Goku se enfrenta a Vegeta»),
+  descripción y hashtags de la serie. Son propuestas a revisar: salen de las etiquetas del
+  análisis o, si está disponible, del LLM local.
 
 **Reproductor**: espacio/K reproduce, J/L ±10 s, flechas ±5 s, `,` y `.` fotograma a
 fotograma, M silencio, R reinicia, F pantalla completa, velocidad 0,25–2×.

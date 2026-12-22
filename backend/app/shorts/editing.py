@@ -45,6 +45,9 @@ DEFAULT_EDIT: dict[str, Any] = {
     "normalize_audio": True,
     "fade_seconds": 0.0,
     "color": "none",
+    "remaster": True,
+    "music_path": "",
+    "music_volume": 0.25,
 }
 
 
@@ -263,7 +266,51 @@ def _display_tag(tag: str) -> str:
 
 
 def _hashtag(text: str) -> str:
-    return "#" + re.sub(r"[^\w]", "", text)
+    return "#" + re.sub(r"[^\w]", "", text).lower()
+
+
+#: Frases en presente con el personaje delante: (con rival/compañero, en solitario).
+_NARRATIVE_TEMPLATES: dict[str, tuple[str, str]] = {
+    "fight": ("{a} se enfrenta a {b}", "{a} entra en combate"),
+    "action": ("{a} y {b} en plena acción", "{a} en plena acción"),
+    "transformation": ("{a} se transforma frente a {b}", "{a} se transforma"),
+    "power_up": ("{a} libera su poder frente a {b}", "{a} libera su poder"),
+    "special_attack": ("{a} lanza su ataque especial frente a {b}", "{a} lanza su ataque especial"),
+    "drama": ("{a} y {b} se encaran", "{a} vive un momento dramático"),
+    "emotional": ("{a} y {b} en su momento más emotivo", "{a} en su momento más emotivo"),
+    "reveal": ("{a} descubre algo inesperado sobre {b}", "{a} descubre algo inesperado"),
+    "tension": ("{a} y {b} en máxima tensión", "{a} en máxima tensión"),
+}
+
+
+def _characters(summary: dict) -> list[str]:
+    names = [_display_tag(name) for name, _ in (summary.get("characters") or [])[:3]]
+    return [name for name in dict.fromkeys(names) if name]
+
+
+def narrative_title(summary: dict) -> str | None:
+    """«Goku se enfrenta a Vegeta»: propuesta a revisar, basada en etiquetas."""
+    names = _characters(summary)
+    if not names:
+        return None
+    for category, _ in summary.get("categories") or []:
+        if category in _NARRATIVE_TEMPLATES:
+            pair, single = _NARRATIVE_TEMPLATES[category]
+            return pair.format(a=names[0], b=names[1]) if len(names) > 1 else single.format(a=names[0])
+    return None
+
+
+def _series_name(summary: dict, episode_title: str) -> str:
+    """Serie según el título del episodio o el sufijo de Danbooru «(dragon_ball)»."""
+    name = re.split(
+        r"\s*(?:[-–|:]|\b(?:ep|cap|episodio|cap[ií]tulo|temporada|s\d+)\b\.?|\b\d)", episode_title, maxsplit=1, flags=re.IGNORECASE
+    )[0].strip()
+    if 2 <= len(name) <= 40:
+        return name
+    for tag, _ in summary.get("characters") or []:
+        if match := re.search(r"\(([^()]+)\)$", tag):
+            return match[1].replace("_", " ")
+    return ""
 
 
 def publish_kit(candidate: ShortCandidate, episode: Episode | None, hook_text: str = "") -> dict:
@@ -271,8 +318,7 @@ def publish_kit(candidate: ShortCandidate, episode: Episode | None, hook_text: s
     from app.analysis.prompts import get_category
 
     summary = candidate.category_summary_json or {}
-    characters = [_display_tag(name) for name, _ in (summary.get("characters") or [])[:3]]
-    characters = [name for name in dict.fromkeys(characters) if name]
+    characters = _characters(summary)
     labels = [
         category.label_es
         for name, _ in (summary.get("categories") or [])[:2]
@@ -284,13 +330,13 @@ def publish_kit(candidate: ShortCandidate, episode: Episode | None, hook_text: s
     if not headline:
         moment = labels[0] if labels else "Momento destacado"
         headline = f"{characters[0]}: {moment}" if characters else moment
-    suffix = f" | {series}" if series and series.lower() not in headline.lower() else ""
-    title = f"{headline}{suffix}"
-    if len(title) > 90:
-        title = headline[:90].rstrip()
-    hashtags = list(
-        dict.fromkeys(["#Shorts", "#anime", *[_hashtag(name) for name in characters if len(_hashtag(name)) > 1]])
-    )[:6]
+    # Pocos hashtags y concretos: serie, personaje y género, dentro del título.
+    names = [_series_name(summary, series), *characters[:1], "anime", "shorts"]
+    hashtags = [tag for tag in dict.fromkeys(_hashtag(name) for name in names) if len(tag) > 1]
+    title = headline[:95].rstrip()
+    for tag in hashtags[:3]:
+        if len(title) + len(tag) + 1 <= 100:
+            title += f" {tag}"
     lines = [headline]
     if series:
         lines.append(f"Episodio: {series}")

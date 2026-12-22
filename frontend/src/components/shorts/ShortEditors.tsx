@@ -310,7 +310,7 @@ export function ReframeEditor({
       x_offset: xOffset,
       y_offset: yOffset,
       at,
-      v: `${detail.candidate.start_seconds}-${detail.edit.color}`,
+      v: `${detail.candidate.start_seconds}-${detail.edit.color}-${detail.edit.remaster}`,
     });
   const [frameUrl, setFrameUrl] = useState(buildFrameUrl);
   const nextFrameUrl = buildFrameUrl();

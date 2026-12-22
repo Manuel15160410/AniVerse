@@ -63,6 +63,7 @@ from app.shorts.reframe import (
 )
 from app.shorts.editing import (
     edit_settings,
+    narrative_title,
     store_cues,
     write_burn_file,
     write_subtitle_files,
@@ -371,21 +372,23 @@ def _run_build_shorts_sync(ctx: JobContext) -> list[str]:
             candidate_id = new_uuid()
             created_ids.append(candidate_id)
             directory = _candidate_dir(settings, candidate_id)
+            llm_entry = _llm_entry(draft, drafts, llm_review)
+            summary = _category_summary(draft)
             candidate = ShortCandidate(
                 id=candidate_id,
                 episode_id=episode_id,
                 session_id=data["session_id"],
-                title=f"Candidato {order}: {_category_label(draft)}",
+                title=(llm_entry or {}).get("title") or narrative_title(summary) or f"Candidato {order}: {_category_label(draft)}",
                 start_seconds=draft.start,
                 end_seconds=draft.end,
                 duration_seconds=draft.duration,
                 score=draft.score,
                 score_breakdown_json=draft.breakdown,
                 heuristic_score=draft.score,
-                llm_review_json=_llm_entry(draft, drafts, llm_review),
+                llm_review_json=llm_entry,
                 status="candidate",
                 duration_preset=preset,
-                category_summary_json=_category_summary(draft),
+                category_summary_json=summary,
             )
             db.add(candidate)
             for position, scene in enumerate(draft.scenes):
@@ -509,6 +512,7 @@ def _llm_entry(draft: CandidateDraft, drafts: list[CandidateDraft], review: dict
                 "model": review.get("model"),
                 "rank": entry.get("rank"),
                 "reason": entry.get("reason"),
+                "title": entry.get("title"),
                 "start_adjust": entry.get("start_adjust"),
                 "end_adjust": entry.get("end_adjust"),
                 "notes": review.get("notes"),
@@ -683,6 +687,9 @@ def _build_render_request(
     )
     edit = edit_settings(config)
     directory = _candidate_dir(settings, candidate.id)
+    music_path = Path(edit["music_path"]) if edit["music_path"] else None
+    if music_path is not None and not music_path.is_file():
+        raise AppError(409, "music_missing", f"No se encuentra la música: {music_path.name}. Elige otra o quítala.")
     subtitles_path = write_burn_file(subtitle, edit, directory)
     fps = config.fps if config else None
     request = RenderRequest(
@@ -702,6 +709,9 @@ def _build_render_request(
         normalize_audio=bool(edit["normalize_audio"]),
         fade_seconds=float(edit["fade_seconds"]),
         color=str(edit["color"]),
+        remaster=bool(edit["remaster"]),
+        music_path=music_path,
+        music_volume=float(edit["music_volume"]),
     )
     return request, plan
 

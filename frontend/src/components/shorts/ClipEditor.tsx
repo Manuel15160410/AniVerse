@@ -84,6 +84,11 @@ export function MontageEditor(props: EditorProps) {
     setFrameTimes(next);
   };
 
+  const pickMusic = async () => {
+    const picked = await window.aniverse?.pickAudio?.();
+    if (picked) patch({ music_path: picked });
+  };
+
   const percent = (seconds: number) => `${clamp(((seconds - windowStart) / span) * 100, 0, 100)}%`;
   const finalSeconds = (end - start) / edit.speed;
 
@@ -225,7 +230,47 @@ export function MontageEditor(props: EditorProps) {
           />
           Igualar el volumen para YouTube
         </label>
+        <label className="checkbox">
+          <input
+            type="checkbox"
+            checked={edit.remaster}
+            onChange={(event) => patch({ remaster: event.target.checked })}
+          />
+          Remasterizar (menos ruido, líneas más nítidas)
+        </label>
       </div>
+      <div className="music-row">
+        <label>
+          Música de fondo
+          <input
+            type="text"
+            value={edit.music_path}
+            placeholder="Sin música"
+            readOnly={Boolean(window.aniverse?.pickAudio)}
+            onChange={(event) => patch({ music_path: event.target.value })}
+          />
+        </label>
+        {window.aniverse?.pickAudio ? (
+          <button type="button" className="btn" onClick={() => void pickMusic()}>
+            Elegir…
+          </button>
+        ) : null}
+        {edit.music_path ? (
+          <>
+            <button type="button" className="btn btn--ghost" onClick={() => patch({ music_path: "" })}>
+              Quitar
+            </button>
+            <label>
+              Volumen de la música ({Math.round(edit.music_volume * 100)}%)
+              <input
+                type="range" min={0} max={1} step={0.05} value={edit.music_volume}
+                onChange={(event) => patch({ music_volume: Number(event.target.value) })}
+              />
+            </label>
+          </>
+        ) : null}
+      </div>
+      <p className="muted">La música baja sola cuando hay diálogo. Usa pistas libres de derechos.</p>
       {error ? <p className="error-text" role="alert">{error}</p> : null}
       <button
         type="button"

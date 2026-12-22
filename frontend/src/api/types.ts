@@ -377,6 +377,9 @@ export interface ShortEdit {
   normalize_audio: boolean;
   fade_seconds: number;
   color: "none" | "vivid" | "cinematic";
+  remaster: boolean;
+  music_path: string;
+  music_volume: number;
 }
 
 export interface ShortPublishKit {

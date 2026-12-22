@@ -32,6 +32,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import get_db, get_task_manager
 from app.config import Settings
 from app.core.errors import AppError
+from app.core.security import validate_audio_source
 from app.db.models import (
     Episode,
     Scene,
@@ -531,6 +532,8 @@ def update_short(
 
     edit = edit_settings(config)
     edit.update({key: data[key] for key in DEFAULT_EDIT if key in data})
+    if data.get("music_path"):
+        edit["music_path"] = str(validate_audio_source(data["music_path"]))
 
     if "start_seconds" in data or "end_seconds" in data:
         trim_clip(
@@ -717,9 +720,10 @@ async def get_frame_preview(
             y_offset=reframe.y_offset if y_offset is None else y_offset,
             smart_center=center,
         )
-        color = str(edit_settings(config)["color"])
+        edit = edit_settings(config)
+        color, remaster = str(edit["color"]), bool(edit["remaster"])
         fingerprint = hashlib.sha256(
-            json.dumps([plan.to_dict(), color, round(candidate.start_seconds + moment, 3)]).encode()
+            json.dumps([plan.to_dict(), color, remaster, round(candidate.start_seconds + moment, 3)]).encode()
         ).hexdigest()[:20]
         directory = settings.shorts_dir / candidate_id / "frames"
         output = directory / f"{fingerprint}.jpg"
@@ -732,6 +736,7 @@ async def get_frame_preview(
                 plan=plan,
                 kind="preview",
                 color=color,
+                remaster=remaster,
             )
             await run_frame_preview(settings, render_request, output)
             _prune_oldest(directory, _MAX_FRAME_PREVIEWS)

@@ -210,6 +210,18 @@ ipcMain.handle("aniverse:pick-video", async () => {
   return result.filePaths[0];
 });
 
+ipcMain.handle("aniverse:pick-audio", async () => {
+  if (!mainWindow) return null;
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: "Selecciona la música de fondo",
+    properties: ["openFile"],
+    filters: [
+      { name: "Audio", extensions: ["mp3", "wav", "m4a", "aac", "flac", "ogg", "opus"] },
+    ],
+  });
+  return result.canceled ? null : (result.filePaths[0] ?? null);
+});
+
 app.on("second-instance", () => {
   if (mainWindow) {
     if (mainWindow.isMinimized()) mainWindow.restore();

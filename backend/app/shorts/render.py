@@ -70,6 +70,9 @@ class RenderRequest:
     normalize_audio: bool = False
     fade_seconds: float = 0.0
     color: str = "none"
+    remaster: bool = False
+    music_path: Path | None = None
+    music_volume: float = 0.25
 
     @property
     def output_seconds(self) -> float:
@@ -134,10 +137,15 @@ COLOR_FILTERS = {
 }
 
 
-def _color_filter(request: RenderRequest) -> str | None:
+#: Limpieza de ruido/compresión y realce suave de líneas (no usa IA).
+REMASTER_FILTER = "hqdn3d=1.5:1.5:4:4,unsharp=5:5:0.7:5:5:0"
+
+
+def _image_filter(request: RenderRequest) -> str | None:
     if request.color not in COLOR_FILTERS:
         raise RenderError(f"Ajuste de color desconocido: {request.color}")
-    return COLOR_FILTERS[request.color]
+    filters = [REMASTER_FILTER if request.remaster else None, COLOR_FILTERS[request.color]]
+    return ",".join(item for item in filters if item) or None
 
 
 def _fade_window(request: RenderRequest) -> tuple[float, float] | None:
@@ -158,7 +166,30 @@ def _timing_filters(request: RenderRequest) -> list[str]:
     return filters
 
 
-def _audio_filters(request: RenderRequest) -> list[str]:
+def _audio_fades(request: RenderRequest) -> list[str]:
+    window = _fade_window(request)
+    if window is None:
+        return []
+    length, start = window
+    return [f"afade=t=in:st=0:d={length:.3f}", f"afade=t=out:st={start:.3f}:d={length:.3f}"]
+
+
+def _music_graph(request: RenderRequest) -> str:
+    """Mezcla la música (entrada 1, en bucle) bajando cuando suena el episodio."""
+    shared = "aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo"
+    ending = ",".join(["alimiter=limit=0.95:level=false", *_audio_fades(request)])
+    music = f"[1:a:0]{shared},volume={request.music_volume:.3f}"
+    if not request.source_has_audio:
+        return f"{music},{ending}[aout]"
+    voice = ",".join([*_audio_filters(request, fades=False), shared])
+    return (
+        f"[0:a:0]{voice},asplit=2[voice][key];{music}[music];"
+        "[music][key]sidechaincompress=threshold=0.03:ratio=6:attack=20:release=400[ducked];"
+        f"[voice][ducked]amix=inputs=2:duration=first:normalize=0,{ending}[aout]"
+    )
+
+
+def _audio_filters(request: RenderRequest, *, fades: bool = True) -> list[str]:
     filters: list[str] = []
     if abs(request.speed - 1.0) > 1e-3:
         filters.append(f"atempo={request.speed:.3f}")  # conserva el tono
@@ -166,13 +197,12 @@ def _audio_filters(request: RenderRequest) -> list[str]:
         filters.append("loudnorm=I=-14:TP=-1.5:LRA=11")
     if abs(request.volume - 1.0) > 1e-3:
         filters += [f"volume={request.volume:.3f}", "alimiter=limit=0.95:level=false"]
-    if window := _fade_window(request):
-        length, start = window
-        filters += [f"afade=t=in:st=0:d={length:.3f}", f"afade=t=out:st={start:.3f}:d={length:.3f}"]
-    return filters
+    return filters + (_audio_fades(request) if fades else [])
 
 
 def _audio_args(request: RenderRequest) -> list[str]:
+    if request.music_path is not None:  # los filtros ya van en el grafo de mezcla
+        return ["-c:a", "aac", "-b:a", _AUDIO_BITRATE, "-ar", "44100", "-ac", "2"]
     if not request.source_has_audio:
         return ["-an"]
     if filters := _audio_filters(request):
@@ -188,7 +218,7 @@ def build_render_args(settings: Settings, request: RenderRequest) -> list[str]:
     vf, filter_complex = build_render_filter(
         request.plan,
         subtitles_path=str(request.subtitles_path) if request.subtitles_path else None,
-        color=_color_filter(request),
+        color=_image_filter(request),
         extra_filters=_timing_filters(request),
     )
     command = [
@@ -202,16 +232,18 @@ def build_render_args(settings: Settings, request: RenderRequest) -> list[str]:
         "-t", f"{max(0.2, request.duration_seconds):.3f}",
         "-i", str(request.source_path),
     ]
-    if vf:
-        command += ["-vf", vf]
-    if filter_complex:
-        command += ["-filter_complex", filter_complex, "-map", "[out]"]
-        if request.source_has_audio:
-            command += ["-map", "0:a:0"]
-    if vf:
-        command += ["-map", "0:v:0"]
-        if request.source_has_audio:
-            command += ["-map", "0:a:0"]
+    graphs = [filter_complex] if filter_complex else []
+    if request.music_path is not None:
+        command += ["-stream_loop", "-1", "-i", str(request.music_path)]
+        graphs.append(_music_graph(request))
+    if graphs:
+        command += ["-filter_complex", ";".join(graphs)]
+    command += ["-map", "[out]"] if filter_complex else ["-vf", str(vf), "-map", "0:v:0"]
+    if request.music_path is not None:
+        # La música está en bucle: el final lo marca la duración del Short.
+        command += ["-map", "[aout]", "-t", f"{request.output_seconds:.3f}"]
+    elif request.source_has_audio:
+        command += ["-map", "0:a:0"]
     command += [
         *_video_codec_args(settings, request),
         *_fps_args(request),
@@ -227,7 +259,7 @@ def build_frame_preview_args(settings: Settings, request: RenderRequest, output:
     """Render del fotograma en ``start_seconds`` con el mismo encuadre."""
     ffmpeg = resolve_binary(settings, settings.ffmpeg_path)
     vf, filter_complex = build_render_filter(
-        request.plan, subtitles_path=None, color=_color_filter(request)
+        request.plan, subtitles_path=None, color=_image_filter(request)
     )
     seek = max(0.0, request.start_seconds)
     command = [
@@ -308,7 +340,7 @@ def run_render_with_progress(
 
             def on_timeout() -> None:
                 timed_out.set()
-                _kill(process)
+                kill_process(process)
 
             watchdog = threading.Timer(_RENDER_TIMEOUT_SECONDS, on_timeout)
             watchdog.daemon = True
@@ -333,7 +365,7 @@ def run_render_with_progress(
             finally:
                 watchdog.cancel()
                 if process.poll() is None:
-                    _kill(process)
+                    kill_process(process)
                 process.wait()
                 process.stdout.close()
 
@@ -373,11 +405,27 @@ def _replace_output(partial: Path, output: Path) -> None:
             time.sleep(0.25)
 
 
-def _kill(process: subprocess.Popen) -> None:
+def kill_process(process: subprocess.Popen) -> None:
+    """Termina FFmpeg de verdad.
+
+    En Windows, Chocolatey y Scoop instalan un lanzador que abre el FFmpeg real
+    como hijo: matar solo el lanzador lo dejaría renderizando y con el archivo
+    de salida bloqueado, así que se cierra el árbol completo.
+    """
+    if sys.platform == "win32":
+        try:
+            subprocess.run(
+                ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                capture_output=True,
+                timeout=15,
+                creationflags=_CREATE_NO_WINDOW,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            logger.warning("taskkill no pudo cerrar FFmpeg (pid %s)", process.pid)
     try:
         process.kill()
-    except Exception:  # noqa: BLE001
-        pass
+    except OSError:
+        pass  # ya había terminado
 
 
 def _cleanup_partial(output: Path) -> None:
@@ -386,7 +434,7 @@ def _cleanup_partial(output: Path) -> None:
     En Windows TerminateProcess libera el descriptor de forma asíncrona: se
     reintenta el borrado unos instantes antes de rendirse.
     """
-    for _ in range(6):
+    for _ in range(20):
         try:
             if output.exists():
                 output.unlink()

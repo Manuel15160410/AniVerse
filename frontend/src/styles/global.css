@@ -2693,3 +2693,15 @@ label.checkbox input[type="checkbox"] {
   flex: none;
   width: auto;
 }
+.music-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: flex-end;
+}
+.music-row label {
+  display: flex;
+  flex: 1 1 200px;
+  flex-direction: column;
+  gap: 4px;
+}

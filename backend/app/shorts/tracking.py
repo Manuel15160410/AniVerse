@@ -127,7 +127,7 @@ def compute_track(
     cancel_check=None,
 ) -> Track:
     """Analiza el clip real. Ante cualquier fallo de FFmpeg centra el encuadre."""
-    from app.shorts.render import resolve_binary
+    from app.shorts.render import kill_process, resolve_binary
 
     sample_fps = min(MAX_SAMPLE_FPS, fps if fps and fps > 0 else 24.0)
     command = [
@@ -165,7 +165,7 @@ def compute_track(
             track = [(0.0, 0.5)]
         finally:
             if process.poll() is None:
-                process.kill()
+                kill_process(process)
                 process.wait()
             process.stdout.close()
         if process.returncode != 0:

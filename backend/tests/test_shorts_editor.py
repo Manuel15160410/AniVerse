@@ -233,7 +233,7 @@ def test_auto_shorts_analyzes_builds_and_exports(client, video_factory, data_dir
     assert item["has_export_video"] is True
     assert _probe(data_dir / "shorts" / item["id"] / "export.mp4", "stream=width,height") == "1080,1920"
     publish = client.get(f"/api/shorts/{item['id']}").json()["publish"]
-    assert "#Shorts" in publish["hashtags"] and 0 < len(publish["title"]) <= 100
+    assert "#shorts" in publish["hashtags"] and 0 < len(publish["title"]) <= 100
 
 
 # ----------------------------------------------------------------- unidades
@@ -368,3 +368,61 @@ def test_scenes_group_without_vision_models():
 
     scenes = [_scene(i, i * 4.0, i * 4.0 + 4, motion=0.3) for i in range(6)]
     assert len(group_scenes_into_moments(scenes, [], max_duration=60)) == 1
+
+
+@pytest.mark.parametrize("mode", ["blur", "center"])
+def test_music_is_looped_and_ducks_under_dialogue(tmp_path, mode):
+    """Música de 1 s en bucle: suena sola y baja mientras habla el episodio."""
+
+    def ffmpeg(*args: str) -> str:
+        return subprocess.run(
+            [FFMPEG_BINARY, "-y", "-hide_banner", "-nostats", *args],
+            check=True, capture_output=True, text=True, timeout=60, creationflags=_CREATION_FLAGS,
+        ).stderr
+
+    source, music, output = tmp_path / "v.mp4", tmp_path / "m.wav", tmp_path / "o.mp4"
+    ffmpeg("-f", "lavfi", "-i", "testsrc2=s=320x180:r=24:d=6",
+           "-f", "lavfi", "-i", "sine=f=300:d=6,volume='if(lt(t,3),0,6)':eval=frame", str(source))
+    ffmpeg("-f", "lavfi", "-i", "sine=f=3000:d=1", str(music))
+    request = RenderRequest(
+        source_path=source, output_path=output, start_seconds=0, duration_seconds=6,
+        plan=compute_plan(320, 180, mode=mode, dst_width=180, dst_height=320),
+        kind="preview", music_path=music, music_volume=1.0, remaster=True,
+    )
+    run_render_with_progress(_Binaries(), request)
+    assert float(_probe(output, "stream=duration", "a:0")) == pytest.approx(6, abs=0.15)
+
+    def music_level(start: float) -> float:
+        report = ffmpeg("-ss", str(start), "-t", "1", "-i", str(output),
+                        "-af", "bandpass=f=3000:w=200,volumedetect", "-f", "null", "-")
+        return float(report.split("mean_volume:")[1].split(" dB")[0])
+
+    assert music_level(1.5) > -40
+    assert music_level(4.5) < music_level(1.5) - 4
+
+
+def test_invalid_or_missing_music_is_reported(client, short, tmp_path):
+    url = f"/api/shorts/{short['id']}"
+    script = tmp_path / "nota.txt"
+    script.write_text("x")
+    assert client.patch(url, json={"music_path": str(script)}).status_code == 400
+    song = tmp_path / "tema.wav"
+    song.write_bytes(b"x")
+    assert client.patch(url, json={"music_path": str(song)}).status_code == 200
+    song.unlink()
+    assert "música" in _run(client, short["id"], "export")["error"]
+    assert client.patch(url, json={"music_path": ""}).status_code == 200
+
+
+def test_publish_kit_uses_narrative_titles_and_series_hashtags():
+    from app.shorts.editing import narrative_title, publish_kit
+
+    summary = {
+        "characters": [["son_goku", 4], ["vegeta_(dragon_ball)", 2]],
+        "categories": [["explosion", 3], ["fight", 2]],
+    }
+    assert narrative_title(summary) == "Son Goku se enfrenta a Vegeta"
+    assert narrative_title({"categories": [["fight", 1]]}) is None
+    candidate = ShortCandidate(title="Son Goku se enfrenta a Vegeta", category_summary_json=summary)
+    kit = publish_kit(candidate, Episode(title="Dragon Ball Super - Episodio 12"))
+    assert kit["title"] == "Son Goku se enfrenta a Vegeta #dragonballsuper #songoku #anime"

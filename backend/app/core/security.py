@@ -15,7 +15,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from app.config import ALLOWED_VIDEO_EXTENSIONS
+from app.config import ALLOWED_AUDIO_EXTENSIONS, ALLOWED_VIDEO_EXTENSIONS
 from app.core.errors import AppError
 
 #: Nombres reservados de Windows que no deben usarse ni siquiera como nombre.
@@ -45,7 +45,17 @@ def _contains_forbidden_chars(candidate: str) -> bool:
 
 
 def validate_video_source(path_str: str) -> Path:
-    """Valida y resuelve la ruta de un vídeo a importar.
+    """Valida y resuelve la ruta de un vídeo a importar."""
+    return _validate_media_source(path_str, ALLOWED_VIDEO_EXTENSIONS)
+
+
+def validate_audio_source(path_str: str) -> Path:
+    """Valida y resuelve la ruta de una música de fondo."""
+    return _validate_media_source(path_str, ALLOWED_AUDIO_EXTENSIONS)
+
+
+def _validate_media_source(path_str: str, allowed_extensions: frozenset[str]) -> Path:
+    """Valida y resuelve la ruta de un archivo multimedia local.
 
     Devuelve la ruta absoluta resuelta. Lanza :class:`AppError` con códigos
     estables si la ruta no es segura o no existe.
@@ -85,8 +95,8 @@ def validate_video_source(path_str: str) -> Path:
         )
 
     extension = path.suffix.lower()
-    if extension not in ALLOWED_VIDEO_EXTENSIONS:
-        allowed = ", ".join(sorted(ALLOWED_VIDEO_EXTENSIONS))
+    if extension not in allowed_extensions:
+        allowed = ", ".join(sorted(allowed_extensions))
         raise AppError(
             400,
             "unsupported_extension",
