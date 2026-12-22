@@ -666,3 +666,22 @@ def test_uncertain_characters_are_ignored():
         tags_json=tags, categories_json={},
     )
     assert SceneLite.from_model(scene).top_characters == ["son_goku"]
+
+
+def test_ad_break_announcements_are_found_by_text() -> None:
+    from app.analysis.themes import announcement_ranges
+
+    def segment(start: float, end: float, text: str) -> dict:
+        return {"start_seconds": start, "end_seconds": end, "text": text}
+
+    transcript = [
+        segment(700, 703, "Finalmente regresaré a la vida."),
+        segment(751, 754, "Me muero de ganas por volver a la vida, ya quiero regresar."),
+        segment(765, 769, "No se vayan, dentro de un momento regresaremos con Dragon Ball Z."),
+        segment(772, 775, "Aquí estamos para continuar con Dragon Ball Z."),
+        segment(900, 903, "¡No se vayan!"),
+    ]
+    assert announcement_ranges(transcript, "Dragon Ball Z 021") == [(763.5, 776.5)]
+    second = [segment(753, 756, "Aquí estamos para la segunda parte de Dragon Ball Z.")]
+    assert announcement_ranges(second, "Dragon Ball Z - S01E01 - Gohan") == [(751.5, 757.5)]
+    assert announcement_ranges(second, "021") == []

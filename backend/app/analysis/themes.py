@@ -11,8 +11,10 @@ descartan por prudencia los márgenes donde suelen estar.
 from __future__ import annotations
 
 import logging
+import re
 import subprocess
 import sys
+import unicodedata
 from pathlib import Path
 
 import numpy as np
@@ -41,7 +43,44 @@ _SAME_EPISODE_FRACTION = 0.4
 FALLBACK_MARGIN_SECONDS = 110.0
 FALLBACK_MIN_DURATION = 15 * 60.0
 
+#: Margen alrededor de la locución: la imagen fija empieza antes y acaba después.
+_ANNOUNCEMENT_PADDING_SECONDS = 1.5
+_ANNOUNCEMENT_GAP_SECONDS = 8.0
+_BREAK_PHRASE = re.compile(
+    r"no (?:se|te|os) (?:vayan|vayas|vayais)\b.*\b(?:momento|regres|volve)"
+    r"|(?:stay tuned|don.?t go away|we.?ll be right back)"
+)
+_RESUME_WORD = re.compile(
+    r"\b(?:regres|volvemos|volveremos|continua|segunda parte|we.?ll be back|we now return|back to)"
+)
+
 Ranges = list[tuple[float, float]]
+
+
+def _plain(text: str) -> str:
+    text = unicodedata.normalize("NFKD", text.lower())
+    text = "".join(char for char in text if not unicodedata.combining(char))
+    return " ".join(re.sub(r"[^\w']+", " ", text).split())
+
+
+def announcement_ranges(transcript: list[dict], title: str) -> Ranges:
+    """Cortinillas de publicidad reconocidas por lo que dice el locutor.
+
+    El locutor cambia la frase en cada capítulo, así que la huella de audio no
+    las ve. Se exige una despedida típica o que nombre la propia serie, para no
+    confundirlas con un personaje que dice «quiero regresar».
+    """
+    series = _plain(re.split(r"\s[-–]\s|\bS\d+E\d+|\d", title, maxsplit=1)[0])
+    ranges: Ranges = []
+    for segment in transcript:
+        text = _plain(segment.get("text") or "")
+        names_series = len(series) >= 4 and re.search(rf"\b{re.escape(series)}\b", text)
+        if _BREAK_PHRASE.search(text) or (names_series and _RESUME_WORD.search(text)):
+            ranges.append((
+                max(0.0, segment["start_seconds"] - _ANNOUNCEMENT_PADDING_SECONDS),
+                segment["end_seconds"] + _ANNOUNCEMENT_PADDING_SECONDS,
+            ))
+    return _merge(ranges, _ANNOUNCEMENT_GAP_SECONDS)
 
 
 def fingerprint_samples(samples: np.ndarray) -> np.ndarray:

@@ -21,7 +21,7 @@ from typing import Any
 
 from sqlalchemy import select
 
-from app.analysis.themes import find_theme_ranges
+from app.analysis.themes import announcement_ranges, find_theme_ranges
 from app.config import Settings
 from app.core.errors import AppError
 from app.db.models import (
@@ -341,6 +341,7 @@ def _run_build_shorts_sync(ctx: JobContext) -> list[str]:
             float(episode.duration_seconds or 0.0),
             cancel_check=ctx.check_cancel,
         )
+        themes = sorted(themes + announcement_ranges(data["transcript"], episode.title or ""))
         kept = [
             scene
             for scene in scenes
@@ -351,7 +352,7 @@ def _run_build_shorts_sync(ctx: JobContext) -> list[str]:
         ]
         if kept and len(kept) < len(scenes):
             scenes = kept
-            ctx.report(20, "Se descartan opening/ending: " + ", ".join(
+            ctx.report(20, "Se descartan opening, ending y cortinillas: " + ", ".join(
                 f"{int(start // 60)}:{int(start % 60):02d}–{int(end // 60)}:{int(end % 60):02d}"
                 for start, end in themes
             ))
