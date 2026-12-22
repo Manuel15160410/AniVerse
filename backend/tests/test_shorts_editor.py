@@ -874,7 +874,7 @@ def test_selection_prefers_strong_dialogue():
 
     scenes = _flat_scenes([0.5] * 40)
     phrases = [(i * 6 + 2.5, i * 6 + 4.5) for i in range(40)]
-    strengths = [0.9 if 20 <= i < 29 else 0.0 for i in range(40)]
+    strengths = [0.3 if 20 <= i < 29 else 0.0 for i in range(40)]
     best = sliding_windows(scenes, phrases, target_seconds=60, min_seconds=15, max_seconds=90, strengths=strengths)[0]
     assert min(best[-1].end, 174) - max(best[0].start, 120) >= 42
 
@@ -894,7 +894,7 @@ def test_clip_is_extended_to_the_outcome():
     scores = [0.3] * 5 + [0.6] * 9 + [0.95] * 3 + [0.1] * 12
     phrases = [(i * 6 + 2.5, i * 6 + 4.0) for i in range(5, 14)]
     best = sliding_windows(
-        _flat_scenes(scores), phrases, target_seconds=60, min_seconds=15, max_seconds=90, strengths=[1.0] * 9
+        _flat_scenes(scores), phrases, target_seconds=60, min_seconds=15, max_seconds=90, strengths=[0.3] * 9
     )[0]
     assert best[0].start <= 36 and best[-1].end == 17 * 6
     from app.shorts.candidates import draft_candidates_from_moments
