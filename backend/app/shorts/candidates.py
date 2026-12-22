@@ -144,6 +144,53 @@ def find_cut_point(
     return CutPoint(boundary, round(float(best_ts), 3), round(original, 3), confidence, reason)
 
 
+def snap_to_phrases(
+    draft: "CandidateDraft",
+    phrases: list[tuple[float, float]],
+    *,
+    max_seconds: float,
+    excluded: list[tuple[float, float]] | None = None,
+    reach: float = 2.5,
+) -> None:
+    """Mueve los cortes para que ninguna frase empiece o acabe a medias.
+
+    Se prefiere incluir la frase entera; si queda lejos, si el clip se pasaría
+    de largo o si invade el opening o una cortinilla, se deja fuera.
+    """
+
+    def blocked(start: float, end: float) -> bool:
+        return any(start < b and a < end for a, b in excluded or [])
+
+    for start, end in phrases:
+        if start < draft.start - 0.05 and end > draft.start + 0.1:
+            wider = max(0.0, start - 0.15)
+            if (
+                draft.start - wider <= reach
+                and draft.end - wider <= max_seconds
+                and not blocked(wider, draft.start)
+            ):
+                draft.start = round(wider, 3)
+            elif end - draft.start <= reach:
+                draft.start = round(end + 0.05, 3)
+            break
+    for start, end in reversed(phrases):
+        if start < draft.end - 0.1 and end > draft.end - 0.05:
+            wider = end + 0.25
+            if (
+                wider - draft.end <= reach
+                and wider - draft.start <= max_seconds
+                and not blocked(draft.end, wider)
+            ):
+                draft.end = round(wider, 3)
+            elif draft.end - start <= reach:
+                draft.end = round(start - 0.05, 3)
+            break
+    for cut, seconds in ((draft.cut_start, draft.start), (draft.cut_end, draft.end)):
+        if abs(cut.seconds - seconds) > 1e-6:
+            cut.seconds = seconds
+            cut.reason = "Ajustado para no partir una frase."
+
+
 # ------------------------------------------------------------------- ventanas
 
 

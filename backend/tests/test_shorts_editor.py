@@ -160,7 +160,7 @@ def test_edited_export_applies_trim_speed_fps_and_effects(client, short, data_di
     assert float(_probe(export, "stream=duration")) == pytest.approx(4.0, abs=0.15)
     assert float(_probe(export, "stream=duration", "a:0")) == pytest.approx(4.0, abs=0.15)
     burned = (export.parent / "burn.ass").read_text(encoding="utf-8")
-    assert "¡MIRA (ESTO)!" in burned and "{\\c&H00FFFF&}HOLA{\\r} A TODOS" in burned
+    assert "¡MIRA (ESTO)!" in burned and "{\\c&H00FFFF&}HOLA{\\c&HFFFFFF&} A TODOS" in burned
     # Los archivos descargables siguen el tiempo del vídeo final (velocidad x2).
     assert "00:00:00,500 --> 00:00:01,500" in client.get(f"/api/shorts/{short['id']}/subtitles/srt").text
 
@@ -440,12 +440,13 @@ def _word_dialogues(cues, words=None, **style):
 def test_words_are_highlighted_at_their_spoken_time():
     words = [(1.0, 1.3, "¿Qué"), (1.3, 1.8, "piensas"), (1.8, 2.2, "hacer?"), (2.3, 2.9, "Nada.")]
     events = _word_dialogues([SubtitleCue(1.0, 3.0, "¿Qué piensas\nhacer? Nada.")], words)
-    yellow = "{\\c&H00FFFF&}"
+    yellow, white = "{\\c&H00FFFF&}", "{\\c&HFFFFFF&}"
+    pop = "{\\fscx86\\fscy86\\t(0,90,\\fscx100\\fscy100)}"
     assert events == [
-        ("0:00:01.00", "0:00:01.30", f"{yellow}¿QUÉ{{\\r}} PIENSAS HACER?"),
-        ("0:00:01.30", "0:00:01.80", f"¿QUÉ {yellow}PIENSAS{{\\r}} HACER?"),
-        ("0:00:01.80", "0:00:02.30", f"¿QUÉ PIENSAS {yellow}HACER?{{\\r}}"),
-        ("0:00:02.30", "0:00:03.02", f"{yellow}NADA.{{\\r}}"),
+        ("0:00:01.00", "0:00:01.30", f"{pop}{yellow}¿QUÉ{white} PIENSAS HACER?"),
+        ("0:00:01.30", "0:00:01.80", f"¿QUÉ {yellow}PIENSAS{white} HACER?"),
+        ("0:00:01.80", "0:00:02.30", f"¿QUÉ PIENSAS {yellow}HACER?{white}"),
+        ("0:00:02.30", "0:00:03.15", f"{pop}{yellow}NADA{white}"),
     ]
 
 
@@ -456,7 +457,7 @@ def test_edited_or_untimed_words_never_overlap_and_keep_text():
         assert len(events) == 6
         assert all(start < end for start, end, _ in events)
         assert all(first[1] <= second[0] for first, second in zip(events, events[1:]))
-        assert "GOKU," in events[2][2]
+        assert "GOKU" in events[2][2]
 
 
 def test_moved_cue_ignores_original_speech_time():
@@ -685,3 +686,133 @@ def test_ad_break_announcements_are_found_by_text() -> None:
     second = [segment(753, 756, "Aquí estamos para la segunda parte de Dragon Ball Z.")]
     assert announcement_ranges(second, "Dragon Ball Z - S01E01 - Gohan") == [(751.5, 757.5)]
     assert announcement_ranges(second, "021") == []
+
+
+# ------------------------------------------- calidad del texto y agrupación
+
+
+def test_word_groups_read_naturally():
+    from app.shorts.subtitles import _group_words
+
+    def groups(text: str) -> list[str]:
+        words = [(i * 0.3, i * 0.3 + 0.2, word) for i, word in enumerate(text.split())]
+        return [" ".join(word for _, _, word in group) for group in _group_words(words, 3, 20)]
+
+    assert groups("Solo te tomará dos días en llegar.") == ["Solo te tomará", "dos días", "en llegar."]
+    for text in ("Gohan trata de resistir el duro entrenamiento de Piccolo.", "Ellos te pueden oír, Goku."):
+        result = groups(text)
+        assert " ".join(result) == text
+        assert not any(group.split()[-1] in ("de", "el", "te") for group in result)
+
+
+def test_cues_have_no_orphan_words_or_leading_commas():
+    text = "Los Tsufurujin pelearon con la ayuda de unas armas muy avanzadas que ellos mismos inventaron"
+    pages = [cue.text for cue in normalize_cues([SubtitleCue(0, 6, text)])]
+    assert " ".join(" ".join(pages).split()) == text
+    assert all(len(page.split()) > 1 for page in pages)
+    text = "Porque si los Saiyajin veían la luna llena del planeta, sufrían una gran metamorfosis y perdían"
+    assert not any(cue.text.startswith(",") for cue in normalize_cues([SubtitleCue(0, 6, text)]))
+
+
+def test_partial_phrases_only_show_words_heard_in_the_clip():
+    from app.shorts.subtitles import collect_cues_for_window
+
+    row = {
+        "start_seconds": 8.0, "end_seconds": 12.0, "text": "No te confíes nada más", "is_low_confidence": False,
+        "words": [[8.0, 8.5, "No"], [8.5, 9.0, "te"], [9.0, 9.9, "confíes"], [10.1, 10.9, "nada"], [11.0, 12.0, "más"]],
+    }
+    assert [cue.text for cue in collect_cues_for_window([row], 10.0, 20.0)] == ["nada más"]
+
+
+def test_cuts_include_the_whole_phrase_or_leave_it_out():
+    from app.shorts.candidates import CandidateDraft, CutPoint, snap_to_phrases
+
+    def snapped(phrases, **options):
+        draft = CandidateDraft(
+            [], 100.0, 150.0, CutPoint("start", 100.0, 100.0, 1, ""), CutPoint("end", 150.0, 150.0, 1, ""), 1.0
+        )
+        snap_to_phrases(draft, phrases, max_seconds=90, **options)
+        assert (draft.cut_start.seconds, draft.cut_end.seconds) == (draft.start, draft.end)
+        return draft.start, draft.end
+
+    assert snapped([(99.0, 101.0), (149.0, 151.0)]) == (98.85, 151.25)
+    assert snapped([(99.0, 101.0)], excluded=[(0.0, 99.5)]) == (101.05, 150.0)
+    assert snapped([(149.0, 158.0)]) == (100.0, 148.95)
+    assert snapped([(110.0, 120.0)]) == (100.0, 150.0)
+
+
+def test_glossary_takes_names_from_embedded_subtitles():
+    from app.analysis.glossary import build_glossary
+
+    text = (
+        "1\n00:00:01,000 --> 00:00:02,000\nHoy veremos a Luffy y a Roronoa Zoro.\n\n"
+        "2\n00:00:03,000 --> 00:00:04,000\n¡Vamos! Creo que Luffy ganó. Pero nadie sabe.\n\n"
+        "3\n00:00:05,000 --> 00:00:06,000\nEl barco de Roronoa Zoro. Pero no.\n"
+    )
+    assert build_glossary("One Piece 1", text) == ["Luffy", "Roronoa Zoro"]
+    known = build_glossary("Dragon Ball Z 020", "Contra los Tsufrujin.\n\nCon los Tsufrujin.")
+    assert "Tsufurujin" in known and "Tsufrujin" not in known
+    assert build_glossary("Sin pistas") == []
+
+
+def test_whisper_loops_and_prompt_echo_are_removed():
+    from app.analysis.asr import build_prompt, drop_loops, is_prompt_echo
+
+    def words(text: str) -> list[list]:
+        return [[i, i + 0.5, word] for i, word in enumerate(text.split())]
+
+    assert len(drop_loops(words("¡No, " * 40))) == 3
+    assert len(drop_loops(words("ven aquí " * 20 + "Goku"))) == 7
+    assert len(drop_loops(words("No, no, no lo hagas"))) == 5
+    prompt = build_prompt(["Goku", "Gohan", "Piccolo", "Bulma"], "es")
+    assert is_prompt_echo("Goku, Gohan, Piccolo, Bulma", prompt)
+    assert not is_prompt_echo("¡Goku!", prompt) and not is_prompt_echo("Goku, ven aquí ahora", prompt)
+    assert build_prompt([], "es") is None
+
+
+def test_quote_title_prefers_what_is_at_stake():
+    from app.shorts.editing import quote_title
+
+    def pick(*texts: str) -> str | None:
+        rows = [{"start_seconds": i, "end_seconds": i + 1, "text": text} for i, text in enumerate(texts)]
+        return quote_title(rows, 0, 60)
+
+    assert pick("¿Qué tonterías estás diciendo, amigo?", "Entonces te rogamos que revivas a Goku.") == (
+        "«Entonces te rogamos que revivas a Goku»"
+    )
+    assert pick("¿Hicieron algo muy egoísta?", "Su poder de pelea fue aumentando") == "«Su poder de pelea fue aumentando»"
+
+
+def test_split_keeps_sentence_order():
+    text = (
+        "Es una frase corta. Kaio-sama, por pura casualidad me estás diciendo que no me vas a mandar "
+        "volando al mundo de allá abajo, ¿verdad? Fin."
+    )
+    assert " ".join(" ".join(cue.text for cue in normalize_cues([SubtitleCue(0, 5, text)])).split()) == text
+
+
+def test_misheard_names_and_split_words_are_repaired():
+    from app.analysis.asr import join_pieces, split_phrases
+    from app.analysis.glossary import build_glossary, correct_names
+
+    names = build_glossary("Dragon Ball Z")
+
+    def fixed(text: str) -> str:
+        return " ".join(word for _, _, word in correct_names([[0, 1, word] for word in text.split()], names))
+
+    assert fixed("¡Tikoro, aún no! Kaiju-sama y el Kaiyoken") == "¡Piccolo, aún no! Kaio-sama y el Kaio-ken"
+    assert fixed("Los Saiyajins vieron a Shenlong.") == "Los Saiyajins vieron a Shen Long."
+    for normal in ("Cuidado, Goku. Rápido, vámonos a la Tierra.", "Mañana Gohan entrenará."):
+        assert fixed(normal) == normal
+    assert join_pieces([(0, 0.4, " Kaio"), (0.4, 0.8, "-sama,"), (0.9, 1.0, " ven")]) == [
+        [0, 0.8, "Kaio-sama,"], [0.9, 1.0, "ven"]
+    ]
+    phrases = split_phrases([[58.0, 58.3, "No"], [124.0, 124.2, "te"], [124.2, 124.8, "confíes."]])
+    assert [[word for _, _, word in phrase] for phrase in phrases] == [["No", "te", "confíes."]]
+    assert phrases[0][0][0] == 123.7
+
+
+def test_glossary_puts_episode_names_first():
+    from app.analysis.glossary import build_glossary
+
+    assert build_glossary("Dragon Ball Z", "Hoy Oolong habla con Bulma y Kami.")[:3] == ["Bulma", "Kami-sama", "Oolong"]

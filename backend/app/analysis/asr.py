@@ -4,7 +4,10 @@ Configuración probada y documentada para reducir alucinaciones:
 - Por lotes de VOZ (Silero): solo se transcriben tramos hablados. Recorrer el
   audio completo hacía que la música provocara bucles («no, no, no…» durante un
   minuto) y que se perdieran frases enteras.
-- ``no_repeat_ngram_size`` y sin contexto previo: evita repeticiones y deriva.
+- Los nombres de la serie van como contexto, dentro de frases bien puntuadas
+  para que el modelo imite también la puntuación.
+- Los bucles se recortan después (``drop_loops``). ``no_repeat_ngram_size``
+  prohibía repetir sílabas y deformaba palabras («la luna lena», «gravedada»).
 - Confianza conservada por segmento (avg_logprob, no_speech_prob) y marcado
   de baja confianza (avg_logprob < -1.0 o no_speech_prob > 0.6) — revisable,
   no eliminado.
@@ -15,6 +18,8 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
+
+from app.analysis.glossary import correct_names, plain
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +41,15 @@ def split_phrases(words: list[list], *, max_word: float = 1.2, pause: float = 0.
             else:
                 end = round(start + 0.6, 3)
         fixed.append([start, end, word])
+    # A veces la primera palabra de una frase queda anclada al final de la
+    # anterior, muchos segundos antes: se devuelve junto a la siguiente.
+    for index in range(len(fixed) - 1):
+        start, end, word = fixed[index]
+        following = fixed[index + 1][0]
+        opens = index == 0 or fixed[index - 1][2].endswith((".", "!", "?", "…"))
+        if opens and following - end > 1.5 and not word.endswith((".", "!", "?", "…", ",")):
+            length = min(0.3, end - start)
+            fixed[index] = [round(following - length, 3), following, word]
     phrases: list[list[list]] = []
     for word in fixed:
         if (
@@ -47,6 +61,58 @@ def split_phrases(words: list[list], *, max_word: float = 1.2, pause: float = 0.
         else:
             phrases.append([word])
     return phrases
+
+
+_PROMPT_STYLES = {
+    "es": ("¡{a}! ¿Dónde está {b}? Aquí estoy.", "Personajes y lugares"),
+    "en": ("{a}! Where is {b}? I'm right here.", "Characters and places"),
+}
+
+
+def build_prompt(names: list[str], language: str | None) -> str | None:
+    names = names[:20]  # con demasiados, el modelo deja de hacerles caso
+    if not names:
+        return None
+    style = _PROMPT_STYLES.get(language or "")
+    if style is None:
+        return ", ".join(names) + "."
+    example, label = style
+    return f"{example.format(a=names[0], b=names[min(1, len(names) - 1)])} {label}: {', '.join(names)}."
+
+
+def join_pieces(pieces: list[tuple[float, float, str]]) -> list[list]:
+    """Une los trozos de una misma palabra: « Kaio» + «-sama»."""
+    words: list[list] = []
+    for start, end, text in pieces:
+        if not text.strip():
+            continue
+        if words and text.startswith("-") and len(text.strip()) > 1:
+            words[-1][1] = round(end, 3)
+            words[-1][2] += text.strip()
+        else:
+            words.append([round(start, 3), round(end, 3), text.strip()])
+    return words
+
+
+def drop_loops(words: list[list], *, keep: int = 3, max_length: int = 6) -> list[list]:
+    """Recorta «no, no, no, no…»: una secuencia repetida se deja ``keep`` veces."""
+    result: list[list] = []
+    keys: list[str] = []
+    for word in words:
+        result.append(word)
+        keys.append(plain(word[2]))
+        for length in range(1, max_length + 1):
+            span = length * (keep + 1)
+            if len(keys) >= span and keys[-span:] == keys[-length:] * (keep + 1):
+                del result[-length:], keys[-length:]
+                break
+    return result
+
+
+def is_prompt_echo(text: str, prompt: str | None) -> bool:
+    """Con gritos o música, Whisper a veces devuelve el propio contexto."""
+    spoken = plain(text)
+    return bool(prompt) and len(spoken.split()) >= 4 and spoken in plain(prompt or "")
 
 
 class WhisperASR:
@@ -81,6 +147,7 @@ class WhisperASR:
         audio_path: Path,
         *,
         language: str | None = None,
+        names: list[str] | None = None,
         progress_callback=None,  # noqa: ANN001
     ) -> dict:
         """Transcribe el audio (idioma original). ``language=None`` = auto.
@@ -91,24 +158,34 @@ class WhisperASR:
         language_probability = None
         collected: list[dict] = []
         try:
+            from faster_whisper.audio import decode_audio
+
+            audio = decode_audio(str(audio_path))
+            if language is None or language == "auto":
+                # El principio suele ser el opening, a menudo en japonés.
+                middle = audio[len(audio) // 4 :] if len(audio) > 600 * 16000 else audio
+                language, language_probability, _ = self.model.detect_language(
+                    middle, vad_filter=True, language_detection_segments=4
+                )
+            prompt = build_prompt(names or [], language)
             segments, info = self.pipeline.transcribe(
-                str(audio_path),
-                language=None if (language is None or language == "auto") else language,
+                audio,
+                language=language,
+                initial_prompt=prompt,
                 batch_size=4,
                 beam_size=5,
-                no_repeat_ngram_size=4,
                 vad_parameters={"min_silence_duration_ms": 400, "max_speech_duration_s": 20},
                 condition_on_previous_text=False,
                 word_timestamps=True,  # subtítulos palabra a palabra
             )
             detected_language = getattr(info, "language", None)
-            language_probability = getattr(info, "language_probability", None)
+            if language_probability is None:
+                language_probability = getattr(info, "language_probability", None)
             for segment in segments:
-                words = [
-                    [round(float(word.start), 3), round(float(word.end), 3), word.word.strip()]
-                    for word in segment.words or []
-                    if word.word.strip()
-                ]
+                words = join_pieces(
+                    [(float(word.start), float(word.end), word.word) for word in segment.words or []]
+                )
+                words = drop_loops(correct_names(words, names or []))
                 confidence = {
                     "avg_logprob": round(float(segment.avg_logprob), 4),
                     "no_speech_prob": round(float(segment.no_speech_prob), 4),
@@ -117,7 +194,7 @@ class WhisperASR:
                         or float(segment.no_speech_prob) > _LOW_CONF_NOSPEECH
                     ),
                 }
-                if not words:
+                if not words and segment.text.strip():
                     collected.append(
                         {
                             "start": round(float(segment.start), 3),
@@ -128,6 +205,8 @@ class WhisperASR:
                         }
                     )
                 for phrase in split_phrases(words):
+                    if is_prompt_echo(" ".join(word for _, _, word in phrase), prompt):
+                        continue
                     collected.append(
                         {
                             "start": phrase[0][0],

@@ -148,11 +148,11 @@ La pestaña **Análisis** ejecuta el pipeline multimodal local sobre un episodio
 ```
 audio (RMS/onsets, streaming) → Silero VAD → TransNetV2 (cortes; respaldo
 PySceneDetect) → fotogramas + movimiento OpenCV → WD14 (etiquetas anime,
-DirectML) → SigLIP (14 categorías, multi-prompt) → faster-whisper medium
+DirectML) → SigLIP (14 categorías, multi-prompt) → faster-whisper large-v3-turbo
 int8 (CPU) → fusión multimodal → puntuación explicable 0-100 → SQLite
 ```
 
-- Modelos (≈2,76 GB) en `data/models/` con manifiesto SHA-256; descarga verificada desde la pestaña **Modelos**; todo offline después.
+- Modelos (≈2,85 GB) en `data/models/` con manifiesto SHA-256; descarga verificada desde la pestaña **Modelos**; todo offline después.
 - VRAM: carga/descarga secuencial, pico medido **3.274 MB** de 8 GB (muestreo pynvml 0,25 s).
 - Benchmark (vídeo sintético 24 min): **4,24 min** de análisis, recall de cortes 0,971 — [`docs/BENCHMARK_FASE3.json`](docs/BENCHMARK_FASE3.json).
 - Puntuación explicable: desglose por señal (pesos configurables vía `GET/PUT /api/analysis/config`); interés relativo dentro del episodio, sin promesas de viralidad.

@@ -57,7 +57,7 @@ class SubtitleStyle:
     def for_shorts(cls) -> "SubtitleStyle":
         """Estilo inicial de los Shorts nuevos."""
         return cls(
-            font_name="Poppins", font_size=90, bold=True, outline=4.0, shadow=2.0,
+            font_name="Poppins", font_size=116, bold=True, outline=6.0, shadow=3.0,
             margin_v=658, animation="words", uppercase=True,
         )
 
@@ -120,7 +120,15 @@ def collect_cues_for_window(
             continue
         total = max(0.05, end - start)
         fraction = (overlap_end - overlap_start) / total
-        shown = text if fraction >= 0.85 else _trim_to_fraction(text, fraction)
+        words = (row.get("words") if isinstance(row, dict) else getattr(row, "words_json", None)) or []
+        if fraction >= 0.999:
+            shown = text
+        elif words:  # solo lo que de verdad se oye dentro del clip
+            shown = " ".join(
+                word for a, b, word in words if clip_start - 0.1 <= a and (a + b) / 2 <= clip_end
+            )
+        else:
+            shown = text if fraction >= 0.85 else _trim_to_fraction(text, fraction)
         if not shown:
             continue
         cues.append(
@@ -155,11 +163,14 @@ def _split_text(text: str, max_chars: int, max_lines: int) -> list[str]:
     sentences = re.split(r"(?<=[.!?…。！？])\s+", text)
     buffer = ""
     for sentence in sentences:
+        if buffer and len(sentence) > max_chars * max_lines:
+            pieces.append(buffer)  # antes que los trozos de la frase siguiente
+            buffer = ""
         while len(sentence) > max_chars * max_lines:
             head = sentence[: max_chars * max_lines]
             comma = head.rfind(",")
             space = head.rfind(" ")
-            cut = comma if comma > max_chars else space
+            cut = comma + 1 if comma > max_chars else space
             cut = cut if cut > 10 else max_chars * max_lines
             pieces.append(sentence[:cut].strip())
             sentence = sentence[cut:].strip()
@@ -228,7 +239,7 @@ def _paginate(cues: list[SubtitleCue], max_chars: int) -> list[SubtitleCue]:
             continue
         pages: list[str] = []
         for piece in _split_text(cue.text, max_chars, MAX_LINES):
-            lines = _wrap(piece, max_chars)
+            lines = _balanced_wrap(piece, max_chars)
             pages += ["\n".join(lines[i : i + MAX_LINES]) for i in range(0, len(lines), MAX_LINES)]
         total_chars = sum(len(page) for page in pages) or 1
         span = cue.end - cue.start
@@ -246,6 +257,18 @@ def _paginate(cues: list[SubtitleCue], max_chars: int) -> list[SubtitleCue]:
                 )
             )
     return final
+
+
+def _balanced_wrap(text: str, max_chars: int) -> list[str]:
+    """Como ``_wrap`` pero sin dejar una palabra suelta en la última línea."""
+    lines = _wrap(text, max_chars)
+    if len(lines) < 2:
+        return lines
+    for width in range(max(10, len(text) // len(lines)), max_chars):
+        narrower = _wrap(text, width)
+        if len(narrower) == len(lines):
+            return narrower
+    return lines
 
 
 def _wrap(text: str, max_chars: int) -> list[str]:
@@ -362,41 +385,98 @@ def time_cue_words(
     return result
 
 
+#: Palabras que piden otra detrás: un grupo no debería acabar en ellas.
+_WEAK_WORDS = frozenset(
+    "a al ante con de del desde el en entre es la las lo los mi mis me muy ni no o para pero por "
+    "porque que se si sin su sus te tan tu tus un una unas unos y ya cada como cuando donde "
+    "the an of to in on at and or but my your his her is are for with that".split()
+)
+_SENTENCE_END = (".", "!", "?", "…")
+
+
+def _shown_word(word: str) -> str:
+    """Como en los Shorts: sin puntos ni comas finales, que solo ensucian."""
+    if word.endswith(("...", "…")):
+        return word
+    return word.rstrip(".,;:") or word
+
+
+def _group_words(words: list[TimedWord], size: int, max_chars: int) -> list[list[TimedWord]]:
+    """Reparte una frase en grupos que se leen de un vistazo.
+
+    Prueba todos los repartos y evita palabras sueltas, grupos que acaban en
+    artículo o preposición y partir después de una coma.
+    """
+    count = len(words)
+    best: list[tuple[float, int]] = [(0.0, 0)] + [(float("inf"), 0)] * count
+    for end in range(1, count + 1):
+        for start in range(max(0, end - size), end):
+            group = [_shown_word(word) for _, _, word in words[start:end]]
+            length = sum(len(word) for word in group) + len(group) - 1
+            if len(group) > 1 and length > max_chars:
+                continue
+            cost = best[start][0] + 1.0
+            if len(group) == 1 and count > 1:
+                cost += 0.6 if length >= 9 else 2.0
+            if end < count and _normalize_word(group[-1]) in _WEAK_WORDS:
+                cost += 1.8
+            if any(word.endswith((",", ";", ":")) for _, _, word in words[start : end - 1]):
+                cost += 0.8
+            if cost < best[end][0]:
+                best[end] = (cost, start)
+    groups: list[list[TimedWord]] = []
+    end = count
+    while end:
+        start = best[end][1]
+        groups.append(words[start:end])
+        end = start
+    return groups[::-1]
+
+
 def _word_events(
     cues: list[SubtitleCue], style: SubtitleStyle, timed_words: list[TimedWord] | None
 ) -> list[str]:
     """Un evento por palabra: el grupo visible con la palabra actual en color."""
-    groups: list[list[TimedWord]] = []
-    for words in time_cue_words(cues, timed_words):
-        group: list[TimedWord] = []
-        for word in words:
-            pause = bool(group) and word[0] - group[-1][1] > 0.6
-            if len(group) >= style.words_per_group or pause:
-                groups.append(group)
-                group = []
-            group.append(word)
-            if word[2].rstrip("\"»”)").endswith((".", "!", "?", "…")):
-                groups.append(group)
-                group = []
-        if group:
-            groups.append(group)
+    # Una frase puede ocupar varios carteles: se agrupa entera.
+    sentences: list[list[TimedWord]] = []
+    for word in (word for words in time_cue_words(cues, timed_words) for word in words):
+        previous = sentences[-1][-1] if sentences else None
+        if (
+            previous is None
+            or word[0] - previous[1] > 0.6
+            or previous[2].rstrip("\"»”)").endswith(_SENTENCE_END)
+        ):
+            sentences.append([])
+        sentences[-1].append(word)
+    # Ancho útil en mayúsculas de Poppins (≈ 0,36 veces el tamaño por letra).
+    usable = 1080 - 2 * int(style.margin_h)
+    max_chars = max(8, int(usable / (0.42 * int(style.font_size))))
+    groups = [
+        group for words in sentences for group in _group_words(words, style.words_per_group, max_chars)
+    ]
 
     colour = f"&H{style.highlight_colour[-6:]}&"
+    base = f"&H{style.primary_colour[-6:]}&"
     events: list[str] = []
     for number, group in enumerate(groups):
         limit = groups[number + 1][0][0] if number + 1 < len(groups) else float("inf")
-        texts = [_ass_text(word.upper() if style.uppercase else word) for _, _, word in group]
+        texts = [
+            _ass_text(word.upper() if style.uppercase else word)
+            for word in (_shown_word(word) for _, _, word in group)
+        ]
         for position, (start, end, _) in enumerate(group):
             # Sin parpadeo entre palabras; el grupo desaparece al callar.
-            until = min(group[position + 1][0] if position + 1 < len(group) else end + 0.12, limit)
+            until = min(group[position + 1][0] if position + 1 < len(group) else end + 0.25, limit)
             if until - start < 0.01:
                 continue
             shown = " ".join(
-                f"{{\\c{colour}}}{text}{{\\r}}" if other == position else text
+                f"{{\\c{colour}}}{text}{{\\c{base}}}" if other == position else text
                 for other, text in enumerate(texts)
             )
+            # Cada grupo entra con un golpe breve de tamaño.
+            pop = "{\\fscx86\\fscy86\\t(0,90,\\fscx100\\fscy100)}" if position == 0 else ""
             events.append(
-                f"Dialogue: 0,{_ass_time(start)},{_ass_time(until)},AniVerse,,0,0,0,,{shown}"
+                f"Dialogue: 0,{_ass_time(start)},{_ass_time(until)},AniVerse,,0,0,0,,{pop}{shown}"
             )
     return events
 

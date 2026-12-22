@@ -56,6 +56,7 @@ from app.shorts.candidates import (
     draft_candidates_from_moments,
     score_candidates,
     sliding_windows,
+    snap_to_phrases,
 )
 from app.shorts.grouping import SceneLite, group_scenes_into_moments, merge_tiny_moments
 from app.shorts.reframe import (
@@ -85,6 +86,8 @@ from app.shorts.subtitles import (
 logger = logging.getLogger(__name__)
 
 BUILD_JOB_TYPE = "build_shorts"
+#: Duración habitual del resumen «en el capítulo anterior…».
+RECAP_SECONDS = 75.0
 PREVIEW_JOB_TYPE = "render_short_preview"
 EXPORT_JOB_TYPE = "export_short"
 DOWNLOAD_LLM_JOB_TYPE = "download_llm_model"
@@ -173,6 +176,7 @@ def _load_analysis_data(ctx: JobContext, episode_id: str, session_id: str | None
                 "start_seconds": seg.start_seconds,
                 "end_seconds": seg.end_seconds,
                 "text": seg.text,
+                "words": seg.words_json or [],
                 "is_low_confidence": seg.is_low_confidence,
             }
             for seg in transcript
@@ -332,6 +336,7 @@ def _run_build_shorts_sync(ctx: JobContext) -> list[str]:
             "Este análisis es de una versión anterior: vuelve a analizar el episodio para elegir mejor.",
             level="warning",
         )
+    themes: list[tuple[float, float]] = []
     if options.get("skip_themes", True):
         ctx.report(12, "Localizando opening y ending…")
         themes = find_theme_ranges(
@@ -370,7 +375,22 @@ def _run_build_shorts_sync(ctx: JobContext) -> list[str]:
         weights=weights,
         ctx=ctx,
     )
-    drafts = deduplicate_candidates(drafts, max_count=top_n)
+    # Tras el opening suele ir el resumen del capítulo anterior: solo se usa si
+    # no hay otros momentos suficientes.
+    opening_end = max((end for start, end in themes if start < 30.0), default=0.0)
+    fresh = [draft for draft in drafts if not opening_end or draft.start >= opening_end + RECAP_SECONDS]
+    chosen = deduplicate_candidates(fresh, max_count=top_n)
+    drafts = chosen if len(chosen) >= top_n else deduplicate_candidates(drafts, max_count=top_n)
+    duration = float(episode.duration_seconds or 0.0)
+    for draft in drafts:
+        snap_to_phrases(
+            draft,
+            [(seg["start_seconds"], min(seg["end_seconds"], duration or seg["end_seconds"])) for seg in data["transcript"]],
+            max_seconds=max_seconds,
+            excluded=themes,
+        )
+        if duration:
+            draft.end = draft.cut_end.seconds = min(draft.end, duration)
     ctx.report(72, f"{len(drafts)} candidatos finales tras deduplicación.")
 
     llm_review: dict | None = None

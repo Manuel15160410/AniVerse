@@ -31,6 +31,7 @@ from sqlalchemy import select
 from app.analysis import frames as frames_mod
 from app.analysis.audio_features import compute_audio_series
 from app.analysis.asr import WhisperASR
+from app.analysis.glossary import build_glossary, read_media_hints
 from app.analysis.fusion import fuse_scenes
 from app.analysis.motion import compute_motion_series
 from app.analysis.scenes import build_scenes
@@ -54,7 +55,7 @@ from app.db.models import (
     TranscriptSegment,
     utcnow,
 )
-from app.services.model_manager import model_dir
+from app.services.model_manager import LEGACY_WHISPER_MODEL, WHISPER_MODEL, model_dir
 from app.services.task_manager import JobCanceled, JobContext
 
 logger = logging.getLogger(__name__)
@@ -63,7 +64,7 @@ JOB_TYPE = "analyze_episode"
 
 #: Sube cuando cambia el significado de las señales. La 3 corrige la entrada de
 #: WD14, SigLIP y Silero: los análisis anteriores no reconocían nada.
-ANALYSIS_VERSION = 3
+ANALYSIS_VERSION = 4
 
 
 def is_current_analysis(session: AnalysisSession) -> bool:
@@ -199,6 +200,8 @@ def run_analysis_pipeline(ctx: JobContext) -> None:
                 409, "episode_not_ready", "El episodio aún no está importado (estado: " + episode.status + ")."
             )
         video_path = Path(episode.original_path)
+        # La serie puede constar solo en la carpeta («Dragon Ball Z/020.mkv»).
+        episode_title = f"{episode.title} {video_path.parent.name} {video_path.stem}"
         duration_hint = float(episode.duration_seconds or 0.0)
         session = AnalysisSession(
             episode_id=episode_id,
@@ -224,7 +227,11 @@ def run_analysis_pipeline(ctx: JobContext) -> None:
         weights = config["weights"]
         merged_options = config["options"]
         language = str(merged_options.get("language", "auto"))
-        whisper_model_name = str(merged_options.get("whisper_model", "faster-whisper-medium"))
+        whisper_model_name = str(merged_options.get("whisper_model") or WHISPER_MODEL)
+        if whisper_model_name == LEGACY_WHISPER_MODEL:
+            whisper_model_name = WHISPER_MODEL  # configuraciones guardadas antes del cambio
+        if not (model_dir(settings, whisper_model_name) / "model.bin").is_file():
+            whisper_model_name = LEGACY_WHISPER_MODEL
         wd14_threshold = float(thresholds.get("wd14_threshold", 0.35))
         scene_sample_fps = float(thresholds.get("scene_sample_fps", 2.0))
         frames_per_scene = int(thresholds.get("frames_per_scene", 8))
@@ -504,13 +511,18 @@ def run_analysis_pipeline(ctx: JobContext) -> None:
                         f"Transcripción: {int(float(seconds))} s / {int(duration)} s",
                     )
 
+                declared_language, subtitles = read_media_hints(settings, video_path)
+                names = build_glossary(episode_title, subtitles)
+                spoken_language = language if language != "auto" else declared_language or "auto"
                 transcript = timed(
                     "whisper_inferencia",
-                    lambda: asr.transcribe(video_path, language=language, progress_callback=asr_progress),
+                    lambda: asr.transcribe(
+                        video_path, language=spoken_language, names=names, progress_callback=asr_progress
+                    ),
                 )
                 release_model(asr.pipeline, asr.model)
         else:
-            warnings.append("faster-whisper-medium no descargado: sin transcripción.")
+            warnings.append(f"{WHISPER_MODEL} no descargado: sin transcripción.")
 
         _persist_segments_bulk(
             ctx,

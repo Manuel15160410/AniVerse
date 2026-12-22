@@ -14,11 +14,11 @@ import logging
 import re
 import subprocess
 import sys
-import unicodedata
 from pathlib import Path
 
 import numpy as np
 
+from app.analysis.glossary import plain as _plain
 from app.config import Settings
 
 logger = logging.getLogger(__name__)
@@ -55,12 +55,6 @@ _RESUME_WORD = re.compile(
 )
 
 Ranges = list[tuple[float, float]]
-
-
-def _plain(text: str) -> str:
-    text = unicodedata.normalize("NFKD", text.lower())
-    text = "".join(char for char in text if not unicodedata.combining(char))
-    return " ".join(re.sub(r"[^\w']+", " ", text).split())
 
 
 def announcement_ranges(transcript: list[dict], title: str) -> Ranges:

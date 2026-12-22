@@ -23,7 +23,7 @@ MODELS_DIR_REQUIRED = {
     "transnetv2": "transnetv2.onnx",
     "wd14-vit-v3": "model.onnx",
     "siglip-base-16-224": "vision_model.onnx",
-    "faster-whisper-medium": "model.bin",
+    "faster-whisper-large-v3-turbo": "model.bin",
     "silero-vad": "silero_vad.onnx",
 }
 

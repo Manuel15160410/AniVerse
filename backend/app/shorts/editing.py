@@ -333,9 +333,18 @@ def narrative_title(summary: dict) -> str | None:
     return None
 
 
+#: Vocabulario de combate y de lo que está en juego: hace mejor título.
+_STRONG_WORDS = re.compile(
+    r"\b(?:mat|muer|mor[ií]|mur|poder|pele|luch|atac|ataque|destru|venc|derrot|gan(?:ar|as|aré)|reviv|"
+    r"viv[oa]|salv|elimin|acab(?:ar|es|aré)|venganza|guerrer|fuerte|monstruo|transform|invadir|deseo|"
+    r"kill|die|dead|fight|power|destroy|save|strong)",
+    re.IGNORECASE,
+)
+
+
 def quote_title(transcript: list[dict], start: float, end: float) -> str | None:
     """La frase más expresiva del clip, literal: nunca afirma algo falso."""
-    best: tuple[int, int, str] | None = None
+    best: tuple[float, str] | None = None
     for segment in transcript:
         if segment["start_seconds"] < start or segment["end_seconds"] > end:
             continue
@@ -343,10 +352,14 @@ def quote_title(transcript: list[dict], start: float, end: float) -> str | None:
             text = sentence.strip(" .,")
             words = len(text.split())
             if 3 <= words <= 10 and len(text) <= 60:
-                key = (int(text.endswith(("!", "?"))), words, text)
-                if best is None or key[:2] > best[:2]:
-                    best = key
-    return f"«{best[2]}»" if best else None
+                value = 0.15 * words + (2.0 if text.endswith("!") else 1.2 if text.endswith("?") else 0.0)
+                value += 1.0 * min(2, len(_STRONG_WORDS.findall(text)))
+                # Un nombre propio (mayúscula en mitad de frase) sitúa al espectador.
+                value += 1.0 * bool(re.search(r"[a-záéíóúñ,] [A-ZÁÉÍÓÚÑ]", text))
+                value -= 0.8 * bool(re.match(r"[¡¿]?(?:y|pero|que|porque|sí|no) ", text, re.IGNORECASE))
+                if best is None or value > best[0]:
+                    best = (value, text)
+    return f"«{best[1]}»" if best else None
 
 
 def _series_name(summary: dict, episode_title: str) -> str:

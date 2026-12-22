@@ -33,8 +33,8 @@ const STYLE_PRESETS: ReadonlyArray<{ label: string; style: Partial<SubtitleStyle
   {
     label: "Palabra a palabra",
     style: {
-      font_name: "Poppins", font_size: 90, bold: true, primary_colour: "&H00FFFFFF",
-      outline_colour: "&H00000000", highlight_colour: "&H0000FFFF", outline: 4, shadow: 2,
+      font_name: "Poppins", font_size: 116, bold: true, primary_colour: "&H00FFFFFF",
+      outline_colour: "&H00000000", highlight_colour: "&H0000FFFF", outline: 6, shadow: 3,
       border_style: 1, alignment: 2, margin_v: 658, animation: "words", words_per_group: 3, uppercase: true,
     },
   },

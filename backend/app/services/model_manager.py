@@ -54,6 +54,11 @@ class ModelSpec:
     files: tuple[ModelFile, ...]
 
 
+WHISPER_MODEL = "faster-whisper-large-v3-turbo"
+#: Modelo anterior: se aprovecha si ya estaba descargado y falta el nuevo.
+LEGACY_WHISPER_MODEL = "faster-whisper-medium"
+
+
 MODEL_CATALOG: tuple[ModelSpec, ...] = (
     ModelSpec(
         name="transnetv2",
@@ -100,20 +105,21 @@ MODEL_CATALOG: tuple[ModelSpec, ...] = (
         ),
     ),
     ModelSpec(
-        name="faster-whisper-medium",
-        repo="Systran/faster-whisper-medium",
-        revision="08e178d48790749d25932bbc082711ddcfdfbc4f",
+        name="faster-whisper-large-v3-turbo",
+        repo="deepdml/faster-whisper-large-v3-turbo-ct2",
+        revision="4df90f75321148c3a29a9e2351b7ddf8f5b115a8",
         license="MIT",
-        license_notes="Modelo Whisper (MIT) en formato CTranslate2 por SYSTRAN.",
-        source_url="https://huggingface.co/Systran/faster-whisper-medium",
+        license_notes="Whisper large-v3-turbo de OpenAI (MIT) convertido a CTranslate2.",
+        source_url="https://huggingface.co/deepdml/faster-whisper-large-v3-turbo-ct2",
         runtime="CTranslate2 CPU int8",
-        memory_requirement_mb=1600,
+        memory_requirement_mb=1800,
         purpose="Transcripción local con timestamps (idioma original).",
         files=(
-            ModelFile("config.json", 2_257, "config.json", "3622a2ddc41ec0e0fd4e68c13c6830f03b90c38d89aaad184de02c8c642cf807"),
-            ModelFile("model.bin", 1_527_906_378, "model.bin", "9b45e1009dcc4ab601eff815b61d80e60ce3fd8c74c1a14f4a282258286b51ae"),
-            ModelFile("tokenizer.json", 2_203_239, "tokenizer.json", "fb7b63191e9bb045082c79fd742a3106a12c99513ab30df4a0d47fa6cb6fd0ab"),
-            ModelFile("vocabulary.txt", 459_861, "vocabulary.txt", "34ce3fe1c5041027b3f8d42912270993f986dbc4bb34cf27f951e34a1e453913"),
+            ModelFile("config.json", 2_263, "config.json", "b0253ea6c0d3bea6b1e19e91a02acfd3b53f4467362efcb5a3e6b16c9b3a9b7e"),
+            ModelFile("model.bin", 1_617_884_929, "model.bin", "e76620f83d5f5b69efd3d87e3dc180c1bd21df9fbebacfd4335e5e1efcc018da"),
+            ModelFile("preprocessor_config.json", 340, "preprocessor_config.json", "7ccc62c6f2765af1f3b46c00c9b5894426835a05021c8b9c01eecb6dfb542711"),
+            ModelFile("tokenizer.json", 2_710_337, "tokenizer.json", "297b13372ac43916285644fb9687add3cc62ee2a1adb60da3dc25cc94c1871fd"),
+            ModelFile("vocabulary.json", 1_068_114, "vocabulary.json", "c69260f2ab26d659b7c398f9a2b2b48ed0df16c3b47d7326782fd9cba71690c1"),
         ),
     ),
     ModelSpec(
@@ -363,7 +369,7 @@ def ensure_defaults(db: Session) -> None:
                 },
                 options_json={
                     "language": "auto",
-                    "whisper_model": "faster-whisper-medium",
+                    "whisper_model": WHISPER_MODEL,
                     "whisper_compute": "int8",
                     "scene_detector": "auto",
                 },
