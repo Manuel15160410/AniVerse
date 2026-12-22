@@ -916,3 +916,14 @@ def test_words_start_when_the_voice_is_heard():
     # Sin voz cerca (un susurro que el detector no ve) no se toca nada.
     assert align_to_speech([[5.0, 5.5, "eh"]], speech) == [[5.0, 5.5, "eh"]]
     assert align_to_speech([[1.0, 1.5, "ya"]], []) == [[1.0, 1.5, "ya"]]
+
+
+def test_score_prefers_a_threat_over_small_talk():
+    from app.shorts.candidates import draft_candidates_from_moments, score_candidates
+
+    scenes = _flat_scenes([0.5] * 30)
+    drafts = draft_candidates_from_moments([], extra_windows=[scenes[:10], scenes[10:20], scenes[20:]])
+    talk = [(i * 5.0, i * 5.0 + 3, 0.05) for i in range(12)]
+    threat = [(60 + i * 5.0, 60 + i * 5.0 + 3, 0.7) for i in range(12)]
+    small, strong, silent = score_candidates(drafts, dialogue=talk + threat)
+    assert strong.score > small.score + 10 and small.score >= silent.score

@@ -52,7 +52,7 @@ DEFAULT_MIN_SECONDS = 15
 DEFAULT_MAX_SECONDS = 90
 
 #: Fuerza de diálogo por segundo que ya se considera excelente.
-STAKES_PER_SECOND = 0.12
+STAKES_PER_SECOND = 0.05
 
 #: Percentil de calidad que marca un clímax, y cuánto puede alargarse el clip
 #: sobre el objetivo para no cortarlo.
@@ -486,13 +486,13 @@ def score_candidates(
     )
 
     if dialogue:
-        # Importa más qué se dice que cuánto se habla.
-        stakes = percentile_ranks(
-            series(
-                lambda d: sum(v for a, b, v in dialogue if d.start <= a and b <= d.end)
-                / max(0.5, d.duration)
-            )
-        )
+        # Importa más qué se dice que cuánto se habla. En términos absolutos: en
+        # un episodio casi mudo, por percentil ganaría cualquier charla.
+        stakes = [
+            min(1.0, total / max(0.5, draft.duration) / STAKES_PER_SECOND)
+            for draft in drafts
+            for total in [sum(v for a, b, v in dialogue if draft.start <= a and b <= draft.end)]
+        ]
         dialog_ranks = [0.3 * talk + 0.7 * value for talk, value in zip(dialog_ranks, stakes)]
 
     for index, draft in enumerate(drafts):
