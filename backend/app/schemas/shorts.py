@@ -39,6 +39,7 @@ class ShortBuildRequest(BaseModel):
     max_seconds: float | None = Field(default=None, ge=10, le=240)
     top_n: int | None = Field(default=None, ge=1, le=20)
     use_llm: bool | None = None
+    skip_themes: bool | None = None  # opening y ending (por defecto, sí)
     weights: dict[str, float] | None = None
 
 
@@ -52,6 +53,7 @@ class AutoShortsRequest(BaseModel):
     min_seconds: float | None = Field(default=None, ge=5, le=120)
     max_seconds: float | None = Field(default=None, ge=10, le=180)
     use_llm: bool | None = None
+    skip_themes: bool | None = None  # opening y ending (por defecto, sí)
     language: str | None = Field(default=None, max_length=10)
 
 

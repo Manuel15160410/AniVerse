@@ -167,6 +167,11 @@ WD14_ACTION_CANDIDATES: tuple[str, ...] = (
     "motion_blur", "smoke", "fire", "sword", "weapon", "gun", "magic",
     "energy", "light_rays", "debris", "dust", "sparks", "glowing", "running",
     "jumping", "flying", "punching", "kicking", "aura",
+    "battle", "energy_ball", "energy_beam", "lightning", "electricity",
+    "emphasis_lines", "clenched_teeth", "screaming", "shouting", "angry",
+    "blood", "injury", "blood_on_face", "torn_clothes", "incoming_attack",
+    "rubble", "midair", "super_saiyan", "crying", "streaming_tears",
+    "surprised", "wide-eyed", "scared",
 )
 
 #: Etiquetas WD14 de contenido de escena útiles para describir la escena

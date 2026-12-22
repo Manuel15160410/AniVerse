@@ -42,6 +42,7 @@ export function ShortsBuilderView() {
   const [maxSeconds, setMaxSeconds] = useState(90);
   const [topN, setTopN] = useState(6);
   const [useLlm, setUseLlm] = useState(true);
+  const [skipThemes, setSkipThemes] = useState(true);
 
   const [buildTask, setBuildTask] = useState<Task | null>(null);
   const [renderTask, setRenderTask] = useState<Task | null>(null);
@@ -187,6 +188,7 @@ export function ShortsBuilderView() {
         max_seconds: maxSeconds,
         top_n: topN,
         use_llm: useLlm,
+        skip_themes: skipThemes,
       });
       setBuildTask(task);
     } catch (err) {
@@ -348,6 +350,14 @@ export function ShortsBuilderView() {
               onChange={(event) => setUseLlm(event.target.checked)}
             />
             Revisar con Ollama si está disponible
+          </label>
+          <label className="checkbox" title="Se detectan comparando el audio con otros capítulos de la biblioteca">
+            <input
+              type="checkbox"
+              checked={skipThemes}
+              onChange={(event) => setSkipThemes(event.target.checked)}
+            />
+            Omitir opening y ending
           </label>
         </div>
         <div className="actions-row">

@@ -394,6 +394,7 @@ export const api = {
       max_seconds?: number;
       top_n?: number;
       use_llm?: boolean;
+      skip_themes?: boolean;
     } = {},
   ): Promise<{ task: Task }> {
     return request<{ task: Task }>(
@@ -411,6 +412,7 @@ export const api = {
       min_seconds?: number;
       max_seconds?: number;
       use_llm?: boolean;
+      skip_themes?: boolean;
     } = {},
   ): Promise<{ task: Task }> {
     return request<{ task: Task }>(

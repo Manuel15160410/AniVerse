@@ -272,7 +272,25 @@ def trim_clip(
 # --------------------------------------------------------------- publicación
 
 
+#: Nombres del doblaje latino para etiquetas japonesas de Danbooru.
+_CHARACTER_NAMES = {
+    "son_goku": "Goku",
+    "son_gohan": "Gohan",
+    "son_goten": "Goten",
+    "kuririn": "Krilin",
+    "chi-chi_(dragon_ball)": "Milk",
+    "muten_roushi": "Maestro Roshi",
+    "tenshinhan": "Ten Shin Han",
+    "chaozu": "Chaoz",
+    "beerus": "Bills",
+    "android_17": "Androide 17",
+    "android_18": "Androide 18",
+}
+
+
 def _display_tag(tag: str) -> str:
+    if tag in _CHARACTER_NAMES:
+        return _CHARACTER_NAMES[tag]
     return " ".join(re.sub(r"\(.*?\)", " ", tag).replace("_", " ").split()).title()
 
 

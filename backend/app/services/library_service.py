@@ -97,6 +97,7 @@ def delete_episode(db: Session, settings: Settings, episode: Episode) -> None:
         )
         if path
     ]
+    files.append(settings.data_dir / "fingerprints" / f"{episode.id}.npy")
     if episode.thumbnail_path:
         files.append(Path(episode.thumbnail_path))
     sessions = select(AnalysisSession.id).where(AnalysisSession.episode_id == episode.id)

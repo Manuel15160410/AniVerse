@@ -21,9 +21,11 @@ from typing import Any
 
 from sqlalchemy import select
 
+from app.analysis.themes import find_theme_ranges
 from app.config import Settings
 from app.core.errors import AppError
 from app.db.models import (
+    AnalysisSession,
     AudioSegment,
     Episode,
     MotionSample,
@@ -175,7 +177,22 @@ def _load_analysis_data(ctx: JobContext, episode_id: str, session_id: str | None
         ]
         language = transcript[0].language if transcript else None
         language_probability = transcript[0].language_probability if transcript else None
+        from app.analysis.pipeline import is_current_analysis
+
+        session = db.get(AnalysisSession, session_id)
+        # Primero los de la misma carpeta (la misma serie, casi siempre).
+        folder = Path(episode.original_path).parent
+        others = [
+            (other.id, Path(other.original_path))
+            for other in db.scalars(
+                select(Episode).where(Episode.id != episode_id, Episode.has_audio.is_(True))
+            )
+            if other.duration_seconds and Path(other.original_path).is_file()
+        ]
+        others.sort(key=lambda item: item[1].parent != folder)
         return {
+            "other_episodes": others[:4],
+            "outdated_analysis": session is not None and not is_current_analysis(session),
             "scenes": scenes,
             "motion_timestamps": [m.ts_seconds for m in motion],
             "motion_values": [m.intensity for m in motion],
@@ -299,8 +316,39 @@ def _run_build_shorts_sync(ctx: JobContext) -> list[str]:
     if not episode.original_path or not Path(episode.original_path).is_file():
         raise AppError(409, "source_missing", "El archivo del episodio no está disponible en disco.")
 
+    scenes = data["scenes"]
+    if data["outdated_analysis"]:
+        ctx.report(
+            8,
+            "Este análisis es de una versión anterior: vuelve a analizar el episodio para elegir mejor.",
+            level="warning",
+        )
+    if options.get("skip_themes", True):
+        ctx.report(12, "Localizando opening y ending…")
+        themes = find_theme_ranges(
+            settings,
+            (episode_id, Path(episode.original_path)),
+            data["other_episodes"],
+            float(episode.duration_seconds or 0.0),
+            cancel_check=ctx.check_cancel,
+        )
+        kept = [
+            scene
+            for scene in scenes
+            if not any(
+                min(scene.end_seconds, end) - max(scene.start_seconds, start) > 0.5
+                for start, end in themes
+            )
+        ]
+        if kept and len(kept) < len(scenes):
+            scenes = kept
+            ctx.report(20, "Se descartan opening/ending: " + ", ".join(
+                f"{int(start // 60)}:{int(start % 60):02d}–{int(end // 60)}:{int(end % 60):02d}"
+                for start, end in themes
+            ))
+
     drafts = _drafts_from_rows(
-        data["scenes"],
+        scenes,
         transcript_pairs=[(seg["start_seconds"], seg["end_seconds"]) for seg in data["transcript"]],
         motion_timestamps=data["motion_timestamps"],
         motion_values=data["motion_values"],

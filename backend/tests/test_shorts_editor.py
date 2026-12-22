@@ -421,11 +421,11 @@ def test_publish_kit_uses_narrative_titles_and_series_hashtags():
         "characters": [["son_goku", 4], ["vegeta_(dragon_ball)", 2]],
         "categories": [["explosion", 3], ["fight", 2]],
     }
-    assert narrative_title(summary) == "Son Goku se enfrenta a Vegeta"
+    assert narrative_title(summary) == "Goku se enfrenta a Vegeta"
     assert narrative_title({"categories": [["fight", 1]]}) is None
-    candidate = ShortCandidate(title="Son Goku se enfrenta a Vegeta", category_summary_json=summary)
+    candidate = ShortCandidate(title="Goku se enfrenta a Vegeta", category_summary_json=summary)
     kit = publish_kit(candidate, Episode(title="Dragon Ball Super - Episodio 12"))
-    assert kit["title"] == "Son Goku se enfrenta a Vegeta #dragonballsuper #songoku #anime"
+    assert kit["title"] == "Goku se enfrenta a Vegeta #dragonballsuper #goku #anime"
 
 
 # ---------------------------------------------- estilo «palabra a palabra»
@@ -512,3 +512,90 @@ def test_fixed_title_covers_whole_clip_over_the_frame():
     assert "Dialogue: 1,0:00:00.00,0:00:58.00,Hook,,0,0,0,,GOKU Y KRILIN" in output
     assert ",2,50,50,1626,1" in output
     assert "0:00:03.00,Hook" in render_ass([], hook_text="Goku", hook_seconds=3)
+
+
+# --------------------------------- regresiones halladas con episodios reales
+
+
+def _tone_episode(seed: int, opening, ending, seconds: int = 300):
+    """Ruido coloreado distinto por episodio con opening y ending comunes."""
+    import numpy as np
+
+    body = _colored_noise(seed, seconds)
+    body[8000 * 5 : 8000 * 5 + len(opening)] = opening
+    body[-len(ending) :] = ending
+    return body.astype(np.float32)
+
+
+def _colored_noise(seed: int, seconds: int):
+    import numpy as np
+
+    random = np.random.default_rng(seed)
+    pieces = []
+    for _ in range(seconds * 2):
+        spectrum = np.fft.rfft(random.normal(size=4000))
+        envelope = np.interp(np.arange(len(spectrum)), np.linspace(0, len(spectrum), 12), random.uniform(0.01, 1, 12))
+        pieces.append(np.fft.irfft(spectrum * envelope, 4000))
+    return np.concatenate(pieces)
+
+
+def test_opening_and_ending_are_found_by_shared_audio():
+    from app.analysis.themes import common_ranges, fingerprint_samples
+
+    opening, ending = _colored_noise(100, 60), _colored_noise(200, 50)
+    first = fingerprint_samples(_tone_episode(1, opening, ending))
+    second = fingerprint_samples(_tone_episode(2, opening, ending))
+    ranges = common_ranges(first, second)
+    assert len(ranges) == 2
+    assert ranges[0] == pytest.approx((5, 65), abs=3)
+    assert ranges[1] == pytest.approx((250, 300), abs=3)
+    assert common_ranges(first, first) == [], "el mismo episodio repetido no es un opening"
+    assert common_ranges(first, fingerprint_samples(_colored_noise(3, 300))) == []
+
+
+def test_theme_margins_without_other_episodes():
+    from app.analysis.themes import find_theme_ranges
+
+    assert find_theme_ranges(None, ("a", None), [], 1452.0) == [(0.0, 110.0), (1342.0, 1452.0)]
+    assert find_theme_ranges(None, ("a", None), [], 300.0) == []
+
+
+def test_wd14_receives_bgr_0_255_padded_square(tmp_path):
+    """Con RGB 0-1 el modelo daba las mismas etiquetas a cualquier imagen."""
+    import cv2
+    import numpy as np
+
+    from app.analysis.vision.wd14 import WD14Tagger
+
+    image = np.zeros((100, 200, 3), dtype=np.uint8)
+    image[:, :] = (250, 100, 10)  # BGR
+    path = tmp_path / "f.png"
+    cv2.imwrite(str(path), image)
+    tagger = WD14Tagger.__new__(WD14Tagger)
+    tagger.input_size, tagger.channels_last = 448, True
+    array = tagger._preprocess(path)
+    assert array.shape == (448, 448, 3)
+    assert array[224, 224].tolist() == [250, 100, 10]
+    assert array[5, 224].tolist() == [255, 255, 255]
+
+
+def test_siglip_uses_joint_embedding_output():
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from app.analysis.vision.siglip import _pooled_output
+
+    session = SimpleNamespace(
+        get_outputs=lambda: [SimpleNamespace(name="last_hidden_state"), SimpleNamespace(name="pooler_output")]
+    )
+    pooled = np.ones((2, 768))
+    assert _pooled_output(session, [np.zeros((2, 196, 768)), pooled]) is not None
+    assert np.array_equal(_pooled_output(session, [np.zeros((2, 196, 768)), pooled]), pooled)
+
+
+def test_auto_reanalyzes_outdated_sessions():
+    from app.analysis.pipeline import ANALYSIS_VERSION, is_current_analysis
+
+    assert not is_current_analysis(AnalysisSession(model_versions_json={"wd14-vit-v3": "onnx"}))
+    assert is_current_analysis(AnalysisSession(model_versions_json={"pipeline": ANALYSIS_VERSION}))

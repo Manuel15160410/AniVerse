@@ -61,6 +61,14 @@ logger = logging.getLogger(__name__)
 
 JOB_TYPE = "analyze_episode"
 
+#: Sube cuando cambia el significado de las señales. La 2 corrige la entrada de
+#: WD14, SigLIP y Silero: los análisis anteriores no reconocían nada.
+ANALYSIS_VERSION = 2
+
+
+def is_current_analysis(session: AnalysisSession) -> bool:
+    return (session.model_versions_json or {}).get("pipeline") == ANALYSIS_VERSION
+
 
 def _pick_frames_for_scene(
     scene_index: int,
@@ -171,7 +179,7 @@ def run_analysis_pipeline(ctx: JobContext) -> None:
     monitor = ResourceMonitor()
     timings: dict[str, Any] = {}
     stage_resources: list[Any] = []
-    model_versions: dict[str, str] = {}
+    model_versions: dict[str, Any] = {"pipeline": ANALYSIS_VERSION}
     warnings: list[str] = []
     session_id: str | None = None
 

@@ -48,7 +48,7 @@ async def run_auto_shorts(ctx: JobContext) -> None:
 
 
 def _run_auto_shorts_sync(ctx: JobContext) -> None:
-    from app.analysis.pipeline import run_analysis_pipeline
+    from app.analysis.pipeline import is_current_analysis, run_analysis_pipeline
     from app.shorts.service import _run_build_shorts_sync, _run_render_sync
 
     episode_id = str(ctx.payload.get("episode_id") or "")
@@ -64,13 +64,15 @@ def _run_auto_shorts_sync(ctx: JobContext) -> None:
                 "episode_not_ready",
                 episode.error_message or "El episodio no terminó de importarse.",
             )
-        analyzed = db.scalar(
-            select(AnalysisSession.id)
+        latest = db.scalar(
+            select(AnalysisSession)
             .where(AnalysisSession.episode_id == episode_id, AnalysisSession.status == "completed")
+            .order_by(AnalysisSession.created_at.desc())
             .limit(1)
         )
+        analyzed = latest is not None and is_current_analysis(latest)
 
-    if analyzed is None:
+    if not analyzed:
         analysis_options = {"language": language} if language else {}
         run_analysis_pipeline(
             StageContext(ctx, {"episode_id": episode_id, "options": analysis_options}, 1, 55, "1/3 Análisis")
