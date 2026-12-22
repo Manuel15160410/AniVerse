@@ -58,6 +58,7 @@ from app.shorts.candidates import (
     sliding_windows,
     snap_to_phrases,
 )
+from app.shorts.dialogue import phrase_strength
 from app.shorts.grouping import SceneLite, group_scenes_into_moments, merge_tiny_moments
 from app.shorts.reframe import (
     EXPORT_HEIGHT,
@@ -214,7 +215,7 @@ def _load_analysis_data(ctx: JobContext, episode_id: str, session_id: str | None
 def _drafts_from_rows(
     scenes: list[Scene],
     *,
-    transcript_pairs: list[tuple[float, float]],
+    transcript: list[dict],
     motion_timestamps: list[float],
     motion_values: list[float],
     voice_segments: list[tuple[float, float]],
@@ -226,6 +227,8 @@ def _drafts_from_rows(
     ctx: JobContext,
 ) -> list[CandidateDraft]:
     scene_lites = [SceneLite.from_model(scene) for scene in scenes]
+    transcript_pairs = [(seg["start_seconds"], seg["end_seconds"]) for seg in transcript]
+    strengths = [phrase_strength(seg["text"]) for seg in transcript]
     ctx.report(30, f"Agrupando {len(scene_lites)} escenas en momentos…")
     moments = group_scenes_into_moments(
         scene_lites,
@@ -261,6 +264,7 @@ def _drafts_from_rows(
             target_seconds=target_seconds,
             min_seconds=min_seconds,
             max_seconds=max_seconds,
+            strengths=strengths,
         ),
     )
     if not drafts:
@@ -271,7 +275,11 @@ def _drafts_from_rows(
         )
     ctx.report(62, f"{len(drafts)} ventanas candidatas; puntuando…")
     drafts = score_candidates(
-        drafts, weights=weights, target_seconds=target_seconds, min_seconds=min_seconds
+        drafts,
+        weights=weights,
+        target_seconds=target_seconds,
+        min_seconds=min_seconds,
+        dialogue=[(start, end, value) for (start, end), value in zip(transcript_pairs, strengths)],
     )
     return drafts
 
@@ -364,7 +372,7 @@ def _run_build_shorts_sync(ctx: JobContext) -> list[str]:
 
     drafts = _drafts_from_rows(
         scenes,
-        transcript_pairs=[(seg["start_seconds"], seg["end_seconds"]) for seg in data["transcript"]],
+        transcript=data["transcript"],
         motion_timestamps=data["motion_timestamps"],
         motion_values=data["motion_values"],
         voice_segments=data["voice_segments"],

@@ -29,14 +29,14 @@ SIGNAL_LABELS_ES = {
 }
 
 DEFAULT_CANDIDATE_WEIGHTS: dict[str, float] = {
-    "scene_quality": 0.26,
-    "narrative_continuity": 0.08,
-    "motion_intensity": 0.12,
-    "audio_energy": 0.08,
-    "dialog_relevance": 0.20,
-    "start_quality": 0.07,
-    "end_quality": 0.07,
-    "duration_fit": 0.12,
+    "scene_quality": 0.24,
+    "narrative_continuity": 0.07,
+    "motion_intensity": 0.07,
+    "audio_energy": 0.07,
+    "dialog_relevance": 0.30,
+    "start_quality": 0.06,
+    "end_quality": 0.06,
+    "duration_fit": 0.13,
 }
 
 #: Presets de duración objetivo (s) — el predeterminado es 60.
@@ -50,6 +50,14 @@ DURATION_PRESETS: dict[str, int] = {
 DEFAULT_TARGET_SECONDS = 60
 DEFAULT_MIN_SECONDS = 15
 DEFAULT_MAX_SECONDS = 90
+
+#: Fuerza de diálogo por segundo que ya se considera excelente.
+STAKES_PER_SECOND = 0.12
+
+#: Percentil de calidad que marca un clímax, y cuánto puede alargarse el clip
+#: sobre el objetivo para no cortarlo.
+CLIMAX_QUALITY = 0.7
+CLIMAX_STRETCH = 1.3
 
 #: Solape máximo (fracción del candidato) respecto a uno mejor ya aceptado.
 MAX_OVERLAP_FRACTION = 0.20
@@ -248,13 +256,16 @@ def sliding_windows(
     min_seconds: float,
     max_seconds: float,
     limit: int = 40,
+    strengths: list[float] | None = None,
 ) -> list[list[SceneLite]]:
     """Mejores tramos de duración cercana al objetivo en todo el episodio.
 
     Un combate o una conversación encadena planos muy distintos entre sí, así
     que agrupar por parecido deja trozos de pocos segundos. Aquí se prueban
-    todos los tramos continuos y se premia: calidad de las escenas, diálogo, y
-    que empiecen y acaben en un cambio de situación sin partir una frase.
+    todos los tramos continuos y se premia: calidad de las escenas, diálogo (más
+    cuanto más hay en juego en lo que se dice: ``strengths``, 0-1 por frase),
+    empezar con gancho, no cortar en pleno clímax, y que los bordes caigan en un
+    cambio de situación sin partir una frase.
     """
     low = max(min_seconds, target_seconds * 0.85)
     high = min(max_seconds, target_seconds * 1.1)
@@ -282,6 +293,17 @@ def sliding_windows(
         opening = [i for i in range(index, count) if ordered[i].start < scene.start + 5.0]
         hooks.append(sum(quality[i] for i in opening) / len(opening))
 
+    # Intensidad de lo que viene justo después: si es alta, el clip se queda
+    # sin el desenlace.
+    aftermath = []
+    for index, scene in enumerate(ordered):
+        following = [
+            i for i in range(index + 1, count)
+            if ordered[i].start < scene.end + 6.0 and ordered[i].start - ordered[i - 1].end <= 0.6
+        ]
+        aftermath.append(sum(quality[i] for i in following) / len(following) if following else 0.0)
+    values = strengths if strengths and len(strengths) == len(phrases) else [0.4] * len(phrases)
+
     ranked: list[tuple[float, int, int]] = []
     for first in range(count):
         weighted = 0.0
@@ -296,9 +318,12 @@ def sliding_windows(
             if duration < low:
                 continue
             spoken = sum(max(0.0, min(end, b) - max(start, a)) for a, b in phrases)
+            stakes = sum(value for value, (a, b) in zip(values, phrases) if start <= a and b <= end)
             score = (
                 0.5 * weighted / duration
-                + 0.3 * min(1.0, spoken / (duration * 0.4))
+                + 0.15 * min(1.0, spoken / (duration * 0.4))
+                + 0.3 * min(1.0, stakes / (duration * STAKES_PER_SECOND))
+                - 0.2 * max(0.0, aftermath[last] - 0.5)
                 + 0.1 * (breaks[first] + breaks[last + 1])
                 # Los primeros segundos deciden si alguien se queda a verlo.
                 + 0.15 * (hooks[first] - 0.5)
@@ -309,6 +334,14 @@ def sliding_windows(
     ranked.sort(reverse=True)
     chosen: list[tuple[int, int]] = []
     for _, first, last in ranked:
+        # Si justo después viene lo más intenso, el clip llega hasta el desenlace.
+        while (
+            last + 1 < count
+            and aftermath[last] >= CLIMAX_QUALITY
+            and ordered[last + 1].start - ordered[last].end <= 0.6
+            and ordered[last + 1].end - ordered[first].start <= min(max_seconds, target_seconds * CLIMAX_STRETCH)
+        ):
+            last += 1
         start, end = ordered[first].start, ordered[last].end
         if any(
             _overlap_fraction(start, end, ordered[a].start, ordered[b].end) > 0.1 for a, b in chosen
@@ -340,9 +373,11 @@ def draft_candidates_from_moments(
         # Hay tramos con buena duración: los momentos sueltos y breves sobran.
         moments = [Moment(scenes=window) for window in extra_windows]
     for moment in moments:
-        for window in build_windows_for_moment(
+        # Los tramos ya elegidos no se recortan otra vez (perderían el desenlace).
+        windows = [moment.scenes] if extra_windows else build_windows_for_moment(
             moment, target_seconds=target_seconds, min_seconds=min_seconds, max_seconds=max_seconds
-        ):
+        )
+        for window in windows:
             duration = window[-1].end - window[0].start
             if duration < min_seconds * 0.5 or duration > max_seconds + 1e-6:
                 continue
@@ -419,6 +454,7 @@ def score_candidates(
     weights: dict[str, float] | None = None,
     target_seconds: float = DEFAULT_TARGET_SECONDS,
     min_seconds: float = DEFAULT_MIN_SECONDS,
+    dialogue: list[tuple[float, float, float]] | None = None,
 ) -> list[CandidateDraft]:
     """Puntúa los candidatos (0-100) con desglose explicable.
 
@@ -448,6 +484,16 @@ def score_candidates(
             / max(0.5, d.duration)
         )
     )
+
+    if dialogue:
+        # Importa más qué se dice que cuánto se habla.
+        stakes = percentile_ranks(
+            series(
+                lambda d: sum(v for a, b, v in dialogue if d.start <= a and b <= d.end)
+                / max(0.5, d.duration)
+            )
+        )
+        dialog_ranks = [0.3 * talk + 0.7 * value for talk, value in zip(dialog_ranks, stakes)]
 
     for index, draft in enumerate(drafts):
         normalized = {

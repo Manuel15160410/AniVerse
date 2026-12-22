@@ -47,7 +47,7 @@ _SERIES_NAMES: dict[str, tuple[str, ...]] = {
 
 #: Cómo suenan (y por tanto cómo los escribe Whisper) algunos nombres.
 _ALIASES = {
-    "picoro": "Piccolo", "pikoro": "Piccolo", "tikoro": "Piccolo", "picolo": "Piccolo",
+    "picoro": "Piccolo", "pikoro": "Piccolo", "tikoro": "Piccolo", "tictoro": "Piccolo", "picolo": "Piccolo",
     "sufrujin": "Tsufurujin", "sufrujins": "Tsufurujin", "saiyayin": "Saiyajin", "saiyan": "Saiyajin",
     "kaijusama": "Kaio-sama", "kaiyosama": "Kaio-sama", "kayosama": "Kaio-sama", "kaiyusama": "Kaio-sama",
     "kaijuken": "Kaio-ken", "kaiyoken": "Kaio-ken", "kaiyuken": "Kaio-ken",

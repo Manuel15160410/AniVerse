@@ -756,7 +756,7 @@ def test_glossary_takes_names_from_embedded_subtitles():
 
 
 def test_whisper_loops_and_prompt_echo_are_removed():
-    from app.analysis.asr import build_prompt, drop_loops, is_prompt_echo
+    from app.analysis.asr import build_prompt, drop_loops, is_invented, is_prompt_echo
 
     def words(text: str) -> list[list]:
         return [[i, i + 0.5, word] for i, word in enumerate(text.split())]
@@ -768,6 +768,7 @@ def test_whisper_loops_and_prompt_echo_are_removed():
     assert is_prompt_echo("Goku, Gohan, Piccolo, Bulma", prompt)
     assert not is_prompt_echo("¡Goku!", prompt) and not is_prompt_echo("Goku, ven aquí ahora", prompt)
     assert build_prompt([], "es") is None
+    assert is_invented("¡Suscríbete al canal!") and not is_invented("¡Gracias, Goku!")
 
 
 def test_quote_title_prefers_what_is_at_stake():
@@ -826,3 +827,77 @@ def test_inner_commas_stay_and_final_ones_go():
     events = _word_dialogues([SubtitleCue(0, 2, "¡Oh, es imposible, amigo mío!")], font_size=60)
     text = [event[2].split("}")[-1] for event in events]
     assert any("¡OH," in event[2] for event in events) and not any(line.endswith(",") for line in text)
+
+
+# ------------------------------------------------ ventanas de voz y selección
+
+
+def test_speech_windows_are_continuous_and_cut_at_pauses():
+    from app.analysis.asr import speech_windows
+
+    # Dos conversaciones lejanas nunca comparten ventana.
+    assert speech_windows([(10, 12), (12.5, 15), (60, 62)], 100) == [(9.6, 15.4), (59.6, 62.4)]
+    # Charla larga: se corta en la pausa mayor, no donde se agota el límite.
+    speech = [(0, 8), (8.2, 16), (17.5, 22), (22.2, 30), (30.2, 38)]
+    windows = speech_windows(speech, 40)
+    assert windows == [(0.0, 16.4), (17.1, 38.4)]
+    many = [(i * 2.0, i * 2.0 + 1.8) for i in range(100)]
+    windows = speech_windows(many, 200)
+    assert all(end - start <= 28 for start, end in windows)
+    assert all(a[1] <= b[0] for a, b in zip(windows, windows[1:]))
+    assert all(any(start <= a and b <= end for start, end in windows) for a, b in many)
+    assert speech_windows([], 50) == []
+
+
+def test_phrase_strength_values_what_is_at_stake():
+    from app.shorts.dialogue import phrase_strength
+
+    assert phrase_strength("¡Entonces moriremos juntos, Kakaroto!") > phrase_strength("¿Hay alguien en casa?")
+    assert phrase_strength("¡Ah!") < phrase_strength("Te haré volar en pedazos, Goku")
+    assert phrase_strength("") == 0 and phrase_strength("Voy a comer algo") == 0
+
+
+def _flat_scenes(scores: list[float], seconds: float = 6.0):
+    from app.shorts.grouping import SceneLite
+
+    return [
+        SceneLite(
+            id=str(index), position=index, start=index * seconds, end=(index + 1) * seconds,
+            duration=seconds, combined_score=score,
+        )
+        for index, score in enumerate(scores)
+    ]
+
+
+def test_selection_prefers_strong_dialogue():
+    from app.shorts.candidates import sliding_windows
+
+    scenes = _flat_scenes([0.5] * 40)
+    phrases = [(i * 6 + 2.5, i * 6 + 4.5) for i in range(40)]
+    strengths = [0.9 if 20 <= i < 29 else 0.0 for i in range(40)]
+    best = sliding_windows(scenes, phrases, target_seconds=60, min_seconds=15, max_seconds=90, strengths=strengths)[0]
+    assert min(best[-1].end, 174) - max(best[0].start, 120) >= 42
+
+
+def test_selection_does_not_stop_in_the_middle_of_the_climax():
+    from app.shorts.candidates import sliding_windows
+
+    scores = [0.2] * 10 + [0.9] * 9 + [0.2] * 10
+    best = sliding_windows(_flat_scenes(scores), [], target_seconds=60, min_seconds=15, max_seconds=90)[0]
+    assert best[-1].end >= 19 * 6
+
+
+def test_clip_is_extended_to_the_outcome():
+    from app.shorts.candidates import sliding_windows
+
+    # Diálogo fuerte al principio y, pegado, un ataque que no cabría en 66 s.
+    scores = [0.3] * 5 + [0.6] * 9 + [0.95] * 3 + [0.1] * 12
+    phrases = [(i * 6 + 2.5, i * 6 + 4.0) for i in range(5, 14)]
+    best = sliding_windows(
+        _flat_scenes(scores), phrases, target_seconds=60, min_seconds=15, max_seconds=90, strengths=[1.0] * 9
+    )[0]
+    assert best[0].start <= 36 and best[-1].end == 17 * 6
+    from app.shorts.candidates import draft_candidates_from_moments
+
+    draft = draft_candidates_from_moments([], extra_windows=[best])[0]
+    assert (draft.start, draft.end) == (best[0].start, best[-1].end)

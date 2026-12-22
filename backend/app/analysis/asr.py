@@ -1,9 +1,12 @@
 """Transcripción local con faster-whisper (MIT, CTranslate2 CPU int8).
 
 Configuración probada y documentada para reducir alucinaciones:
-- Por lotes de VOZ (Silero): solo se transcriben tramos hablados. Recorrer el
-  audio completo hacía que la música provocara bucles («no, no, no…» durante un
-  minuto) y que se perdieran frases enteras.
+- Por ventanas con VOZ (Silero): recorrer el audio completo hacía que la música
+  provocara bucles y que se perdieran frases enteras.
+- Las ventanas son audio continuo (``speech_windows``). La agrupación propia de
+  faster-whisper pega voces de momentos distintos sin sus silencios: el modelo
+  perdía el contexto («tu verdadero héroe» por «tu verdadero hermano») y
+  colocaba la primera palabra de una frase muchos segundos antes.
 - Los nombres de la serie van como contexto, dentro de frases bien puntuadas
   para que el modelo imite también la puntuación.
 - Los bucles se recortan después (``drop_loops``). ``no_repeat_ngram_size``
@@ -81,6 +84,45 @@ def build_prompt(names: list[str], language: str | None) -> str | None:
     return f"{example.format(a=names[0], b=names[min(1, len(names) - 1)])} {label}: {', '.join(names)}."
 
 
+def speech_windows(
+    speech: list[tuple[float, float]],
+    duration: float,
+    *,
+    max_seconds: float = 26.0,
+    max_gap: float = 6.0,
+    padding: float = 0.4,
+) -> list[tuple[float, float]]:
+    """Tramos continuos con voz, de menos de 30 s y cortados en las pausas."""
+    groups: list[list[tuple[float, float]]] = []
+    pending = [(start, end) for start, end in speech if end > start]
+    while pending:
+        size = 1
+        while (
+            size < len(pending)
+            and pending[size][0] - pending[size - 1][1] <= max_gap
+            and pending[size][1] - pending[0][0] <= max_seconds
+        ):
+            size += 1
+        full = size < len(pending) and pending[size][0] - pending[size - 1][1] <= max_gap
+        if full and size > 1:
+            # No cabe todo: se corta en la pausa más larga de la segunda mitad.
+            middle = pending[0][0] + max_seconds / 2
+            size = max(
+                (i for i in range(1, size + 1) if i == size or pending[i - 1][1] >= middle),
+                key=lambda i: pending[i][0] - pending[i - 1][1],
+            )
+        groups.append(pending[:size])
+        pending = pending[size:]
+    windows: list[tuple[float, float]] = []
+    for index, group in enumerate(groups):
+        before = groups[index - 1][-1][1] if index else 0.0
+        after = groups[index + 1][0][0] if index + 1 < len(groups) else duration
+        start = max(group[0][0] - padding, (before + group[0][0]) / 2 if index else 0.0)
+        end = min(group[-1][1] + padding, (group[-1][1] + after) / 2)
+        windows.append((round(max(0.0, start), 3), round(min(duration, end), 3)))
+    return windows
+
+
 def join_pieces(pieces: list[tuple[float, float, str]]) -> list[list]:
     """Une los trozos de una misma palabra: « Kaio» + «-sama», « 12» + «.909»."""
     words: list[list] = []
@@ -108,6 +150,17 @@ def drop_loops(words: list[list], *, keep: int = 3, max_length: int = 6) -> list
                 del result[-length:], keys[-length:]
                 break
     return result
+
+
+#: Frases que Whisper inventa con música o ruido (aprendidas de vídeos web).
+_INVENTED = re.compile(
+    r"suscri\w+ (?:al|a mi|a nuestro) canal|subtitulos (?:realizados|por la comunidad|hechos)|amara org|"
+    r"gracias por ver (?:el|este) video|dale like|thanks for watching|subscribe to|subtitles by"
+)
+
+
+def is_invented(text: str) -> bool:
+    return bool(_INVENTED.search(plain(text)))
 
 
 def is_prompt_echo(text: str, prompt: str | None) -> bool:
@@ -160,6 +213,7 @@ class WhisperASR:
         collected: list[dict] = []
         try:
             from faster_whisper.audio import decode_audio
+            from faster_whisper.vad import VadOptions, get_speech_timestamps
 
             audio = decode_audio(str(audio_path))
             if language is None or language == "auto":
@@ -169,13 +223,22 @@ class WhisperASR:
                     middle, vad_filter=True, language_detection_segments=4
                 )
             prompt = build_prompt(names or [], language)
+            speech = get_speech_timestamps(
+                audio,
+                VadOptions(threshold=0.4, min_silence_duration_ms=300, max_speech_duration_s=25, speech_pad_ms=200),
+            )
+            windows = speech_windows(
+                [(item["start"] / 16000, item["end"] / 16000) for item in speech], len(audio) / 16000
+            )
+            if not windows:
+                return {"language": language, "language_probability": language_probability, "segments": []}
             segments, info = self.pipeline.transcribe(
                 audio,
                 language=language,
                 initial_prompt=prompt,
                 batch_size=4,
                 beam_size=5,
-                vad_parameters={"min_silence_duration_ms": 400, "max_speech_duration_s": 20},
+                clip_timestamps=[{"start": start, "end": end} for start, end in windows],
                 condition_on_previous_text=False,
                 word_timestamps=True,  # subtítulos palabra a palabra
             )
@@ -206,7 +269,8 @@ class WhisperASR:
                         }
                     )
                 for phrase in split_phrases(words):
-                    if is_prompt_echo(" ".join(word for _, _, word in phrase), prompt):
+                    spoken = " ".join(word for _, _, word in phrase)
+                    if is_prompt_echo(spoken, prompt) or is_invented(spoken):
                         continue
                     collected.append(
                         {

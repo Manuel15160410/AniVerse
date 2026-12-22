@@ -64,7 +64,7 @@ JOB_TYPE = "analyze_episode"
 
 #: Sube cuando cambia el significado de las señales. La 3 corrige la entrada de
 #: WD14, SigLIP y Silero: los análisis anteriores no reconocían nada.
-ANALYSIS_VERSION = 4
+ANALYSIS_VERSION = 5
 
 
 def is_current_analysis(session: AnalysisSession) -> bool:
