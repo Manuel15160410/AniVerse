@@ -782,6 +782,7 @@ def test_quote_title_prefers_what_is_at_stake():
     )
     long = "Me siento ligero, muy ligero, me siento tan ligero como una pluma en el aire."
     assert pick(long) == "«Me siento ligero, muy ligero»"
+    assert pick("¡Suéltame, yo, yo!", "ya los hice esperar mucho.") == "«Ya los hice esperar mucho»"
     assert pick("¿Hicieron algo muy egoísta?", "Su poder de pelea fue aumentando") == "«Su poder de pelea fue aumentando»"
 
 

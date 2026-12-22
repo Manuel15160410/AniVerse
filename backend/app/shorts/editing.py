@@ -361,9 +361,14 @@ def quote_title(transcript: list[dict], start: float, end: float) -> str | None:
                 # Un nombre propio (mayúscula en mitad de frase) sitúa al espectador.
                 value += 1.0 * bool(re.search(r"[a-záéíóúñ,] [A-ZÁÉÍÓÚÑ]", text))
                 value -= 0.8 * bool(re.match(r"[¡¿]?(?:y|pero|que|porque|sí|no) ", text, re.IGNORECASE))
+                spoken = re.findall(r"\w+", text.lower())
+                value -= 2.0 * any(left == right for left, right in zip(spoken, spoken[1:]))  # titubeos
                 if best is None or value > best[0]:
                     best = (value, text)
-    return f"«{best[1]}»" if best else None
+    if best is None:
+        return None
+    # Solo la primera letra: el resto conserva los nombres propios.
+    return "«" + re.sub(r"[^\W\d_]", lambda match: match[0].upper(), best[1], count=1) + "»"
 
 
 def _series_name(summary: dict, episode_title: str) -> str:
