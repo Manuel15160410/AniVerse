@@ -57,10 +57,19 @@ jobs:
         working-directory: desktop
         run: |
           $base = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest"
-          $name = "ffmpeg-n7.1-latest-win64-gpl-shared-7.1.zip"
-          curl.exe -fsSL --retry 3 -o ffmpeg.zip "$base/$name"
           curl.exe -fsSL --retry 3 -o checksums.txt "$base/checksums.sha256"
-          $expected = ((Select-String -Path checksums.txt -SimpleMatch $name).Line -split "\s+")[0]
+          if ($LASTEXITCODE -ne 0) { throw "No se pudo leer la lista de FFmpeg" }
+          # Solo conservan las últimas ramas estables: se toma la mayor.
+          $build = Get-Content checksums.txt |
+            Select-String "^(\w{64})\s+\S*(ffmpeg-n(\d+\.\d+)-latest-win64-gpl-shared-\S+\.zip)$" |
+            ForEach-Object { $_.Matches[0] } |
+            Sort-Object { [version]$_.Groups[3].Value } | Select-Object -Last 1
+          if (-not $build) { Get-Content checksums.txt; throw "No hay una versión estable de FFmpeg" }
+          $expected = $build.Groups[1].Value
+          $name = $build.Groups[2].Value
+          Write-Output "FFmpeg: $name"
+          curl.exe -fsSL --retry 3 -o ffmpeg.zip "$base/$name"
+          if ($LASTEXITCODE -ne 0) { throw "No se pudo descargar $name" }
           $actual = (Get-FileHash ffmpeg.zip -Algorithm SHA256).Hash
           if ($actual -ne $expected) { throw "La huella de FFmpeg no coincide" }
           Expand-Archive ffmpeg.zip vendor
