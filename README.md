@@ -64,9 +64,16 @@ AniVerse/
 │   └── run.py                 # python run.py  → 127.0.0.1:8791
 ├── frontend/                  # React + TS + Vite (ver frontend/README.md)
 ├── desktop/                   # Electron (main.cjs, preload.cjs)
+├── mobile/                    # Android (compañera, Java sin dependencias)
 ├── docs/                      # FASE1_AUDITORIA.md, FASE2_INFORME.md
 └── data/                      # (generado) aniverse.db, logs/, thumbnails/
 ```
+
+## Instalación (usuarios)
+
+Descarga `AniVerse-Setup-<versión>.exe` de [Releases](https://github.com/Manuel15160410/AniVerse/releases): incluye el motor y FFmpeg. El `.apk` es una compañera para Android que se conecta a ese PC por la Wi‑Fi.
+
+El resto de este apartado es para trabajar con el código.
 
 ## Requisitos
 
@@ -108,6 +115,14 @@ pnpm start
 
 Electron arranca el backend como proceso hijo, espera a `/api/health`, abre la ventana y lo detiene al salir. Los datos van a `%APPDATA%\AniVerse` (o `ANIVERSE_DATA_DIR`).
 
+### 4) Instalador de Windows y APK
+
+El flujo **Release** (`.github/workflows/release.yml`) los construye y los prueba: instala el `.exe` en silencio, descarga los modelos y exporta un Short, y conecta el APK al motor desde un Android emulado. En un pull request deja los archivos como artefactos; lanzado a mano en `master` con *publish*, crea la versión.
+
+Antes de publicar, sube el número en `desktop/package.json`, `backend/app/__init__.py` y `mobile/app/build.gradle` (también `versionCode`) y añade `docs/releases/v<versión>.md`.
+
+Para que los APK futuros puedan actualizar a los anteriores, guarda una clave propia en los secretos `ANDROID_KEYSTORE_BASE64` y `ANDROID_KEYSTORE_PASSWORD` (alias `aniverse`). Sin ella se firma con una clave temporal y hay que desinstalar antes de actualizar.
+
 ## Pruebas automatizadas
 
 ```powershell
@@ -126,15 +141,16 @@ Cubren sistema, proyectos, importación y render con **ffprobe/ffmpeg reales**, 
 | `ANIVERSE_DATA_DIR` | `backend\..\data` (dev) / `%LOCALAPPDATA%\AniVerse` (empaquetado) | Base de datos, logs y miniaturas |
 | `ANIVERSE_ALLOWED_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173` | CORS (lista blanca) |
 | `ANIVERSE_API_TOKEN` | *(vacío)* | Si se define, todas las rutas `/api` exigen `Authorization: Bearer <token>` |
-| `ANIVERSE_FFMPEG` / `ANIVERSE_FFPROBE` | `ffmpeg` / `ffprobe` | Binarios (nombre en PATH o ruta absoluta) |
+| `ANIVERSE_LAN_TOKEN` | *(vacío)* | Código para el móvil. Con él (y `ANIVERSE_HOST=0.0.0.0`) otros equipos de la red pueden ver, crear y descargar Shorts; nada más |
+| `ANIVERSE_FFMPEG_PATH` / `ANIVERSE_FFPROBE_PATH` | `ffmpeg` / `ffprobe` | Binarios (nombre en PATH o ruta absoluta) |
 
 ## Seguridad
 
-- La API escucha **solo** en `127.0.0.1`; no hay exposición a Internet ni a la LAN.
+- La API escucha **solo** en `127.0.0.1`, salvo que actives *Ajustes → Acceso desde el móvil*. Entonces los demás equipos necesitan el código y solo pueden ver, crear, exportar y descargar Shorts: ni importar, ni editar, ni borrar. El tráfico va sin cifrar por la red local; úsalo en redes de confianza.
 - Validación de rutas: absolutas, locales (sin `http://`, sin `\\servidor\`), extensiones `mp4/mkv/avi/mov`, nombres reservados de Windows bloqueados, longitud limitada.
 - Los archivos multimedia **nunca se ejecutan ni se interpretan como programas**: ffprobe lee metadatos y ffmpeg decodifica un fotograma.
 - Procesos externos sin shell, con `CREATE_NO_WINDOW` y timeout; el vídeo nunca se carga completo en RAM.
-- Electron con `contextIsolation`, `sandbox` y `nodeIntegration` desactivado; el preload expone solo `pickVideo`, `getBackendUrl` y `platform`.
+- Electron con `contextIsolation`, `sandbox` y `nodeIntegration` desactivado; el preload expone solo los selectores de archivos, el acceso móvil, `getBackendUrl` y `platform`.
 - Cero telemetría; los registros quedan en `data/logs/aniverse.log` (rotativo).
 
 ## Licencias de terceros (resumen)

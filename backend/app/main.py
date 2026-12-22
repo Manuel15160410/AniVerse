@@ -1,7 +1,8 @@
 """Fábrica de la aplicación FastAPI de AniVerse.
 
 Seguridad local:
-- Se escucha en 127.0.0.1 (ver run.py); la API no se expone a la red.
+- Se escucha en 127.0.0.1 (ver run.py). Solo con ANIVERSE_LAN_TOKEN se admite
+  a otros equipos, con código y permisos mínimos (ver core/mobile.py).
 - CORS restringido a los orígenes configurados (frontend Vite en desarrollo).
 - Token opcional (ANIVERSE_API_TOKEN) para todas las rutas /api.
 - Sin telemetría, sin servicios externos.
@@ -16,10 +17,12 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.routes import api_router
+from app.api.routes.mobile import page_router
 from app.api.routes.models import DOWNLOAD_JOB_TYPE
 from app.analysis.pipeline import JOB_TYPE as ANALYZE_JOB_TYPE, run_analysis_job
 from app.config import APP_NAME, APP_VERSION, Settings, get_settings
 from app.core.errors import install_exception_handlers
+from app.core.mobile import LanAccessMiddleware
 from app.db.database import create_engine_for, init_db, make_session_factory
 from app.logging_config import configure_logging
 from app.services.import_service import JOB_TYPE, run_import_job
@@ -136,8 +139,12 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
 
+    if settings.lan_token:
+        app.add_middleware(LanAccessMiddleware, token=settings.lan_token)
+
     install_exception_handlers(app)
     app.include_router(api_router)
+    app.include_router(page_router)
 
     @app.get("/api/health")
     def health() -> dict:

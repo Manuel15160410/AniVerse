@@ -2705,3 +2705,18 @@ label.checkbox input[type="checkbox"] {
   flex-direction: column;
   gap: 4px;
 }
+
+/* Emparejamiento con el móvil (Ajustes) */
+.mobile-pairing {
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  margin-top: 10px;
+}
+
+.mobile-pairing img {
+  width: 150px;
+  height: 150px;
+  border-radius: 8px;
+  background: #fff;
+}

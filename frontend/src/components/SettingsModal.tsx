@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { DEFAULT_API_BASE, getApiBase, normalizeBase, setApiBase } from "../api/client";
+import { MobileAccess } from "./MobileAccess";
 import { Modal } from "./Modal";
 
 interface SettingsModalProps {
@@ -56,6 +57,7 @@ export function SettingsModal({ onClose }: SettingsModalProps) {
           </p>
         )}
       </div>
+      <MobileAccess />
       <div className="form-field">
         <p className="form-hint">
           Plataforma:{" "}

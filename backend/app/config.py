@@ -55,6 +55,10 @@ class Settings(BaseSettings):
     allowed_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
     api_token: str = ""  # si se define, todas las rutas /api exigen Bearer token
 
+    # Código para el móvil (Fase 5): si se define, los demás equipos de la red
+    # pueden usar una parte de la API con él. Vacío = sin acceso remoto.
+    lan_token: str = ""
+
     # Almacenamiento.
     data_dir: Path = Field(default_factory=_default_data_dir)
 

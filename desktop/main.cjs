@@ -16,11 +16,13 @@
  * Modos:
  *  - Desarrollo:  pnpm dev   (equivalente a `electron . --dev`)
  *  - Producción:  pnpm start (requiere frontend/dist construido)
+ *  - Instalada:   todo va dentro (motor, FFmpeg e interfaz en resources/)
  *  - Humo (CI):   ANIVERSE_SMOKE=1  → imprime ANIVERSE_SMOKE_OK y sale.
  */
 
 const { app, BrowserWindow, dialog, ipcMain } = require("electron");
 const { spawn } = require("node:child_process");
+const crypto = require("node:crypto");
 const http = require("node:http");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -34,6 +36,25 @@ const VITE_URL = process.env.ELECTRON_START_URL || "http://localhost:5173";
 
 const PROJECT_ROOT = path.join(__dirname, "..");
 const BACKEND_DIR = path.join(PROJECT_ROOT, "backend");
+const EXE = process.platform === "win32" ? ".exe" : "";
+/** Rutas de la aplicación instalada (null al ejecutar desde el código). */
+const BUNDLE = app.isPackaged
+  ? {
+      backend: path.join(process.resourcesPath, "backend", `aniverse-backend${EXE}`),
+      ffmpeg: path.join(process.resourcesPath, "ffmpeg", "bin", `ffmpeg${EXE}`),
+      ffprobe: path.join(process.resourcesPath, "ffmpeg", "bin", `ffprobe${EXE}`),
+      page: path.join(process.resourcesPath, "frontend", "index.html"),
+    }
+  : null;
+
+// Las versiones anteriores guardaban los datos con el nombre del paquete.
+const legacyData = path.join(app.getPath("appData"), "aniverse-desktop");
+if (
+  !fs.existsSync(path.join(app.getPath("userData"), "aniverse.db")) &&
+  fs.existsSync(path.join(legacyData, "aniverse.db"))
+) {
+  app.setPath("userData", legacyData);
+}
 
 /** @type {BrowserWindow | null} */
 let mainWindow = null;
@@ -58,9 +79,34 @@ function resolvePython() {
   return "python";
 }
 
+const mobileFile = () => path.join(app.getPath("userData"), "mobile.json");
+
+function readMobile() {
+  try {
+    const saved = JSON.parse(fs.readFileSync(mobileFile(), "utf8"));
+    if (typeof saved.code === "string" && saved.code.length >= 10) {
+      return { enabled: saved.enabled === true, code: saved.code };
+    }
+  } catch {
+    // Primera vez o archivo dañado: desactivado y con código nuevo.
+  }
+  // Sin 0/O ni 1/I: se escribe a mano en el teléfono.
+  const letters = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  const code = Array.from({ length: 10 }, () => letters[crypto.randomInt(letters.length)]).join("");
+  return { enabled: false, code: `${code.slice(0, 5)}-${code.slice(5)}` };
+}
+
 function startBackend() {
-  const python = resolvePython();
-  const env = { ...process.env };
+  const command = BUNDLE ? BUNDLE.backend : resolvePython();
+  const env = { ...process.env, ANIVERSE_PORT: String(BACKEND_PORT), PYTHONUTF8: "1" };
+  if (BUNDLE) {
+    env.ANIVERSE_FFMPEG_PATH = BUNDLE.ffmpeg;
+    env.ANIVERSE_FFPROBE_PATH = BUNDLE.ffprobe;
+  }
+  const mobile = readMobile();
+  env.ANIVERSE_HOST = mobile.enabled ? "0.0.0.0" : BACKEND_HOST;
+  if (mobile.enabled) env.ANIVERSE_LAN_TOKEN = mobile.code;
+  else delete env.ANIVERSE_LAN_TOKEN;
   // Datos por usuario (siempre escribible) salvo override explícito.
   if (!env.ANIVERSE_DATA_DIR) {
     env.ANIVERSE_DATA_DIR = app.getPath("userData");
@@ -68,41 +114,38 @@ function startBackend() {
   // Modelos de análisis: si el proyecto ya los tiene descargados (ejecución
   // desde código fuente), el escritorio los comparte; si no, cada
   // instalación descarga los suyos en su directorio de datos.
-  if (!env.ANIVERSE_MODELS_DIR) {
+  if (!BUNDLE && !env.ANIVERSE_MODELS_DIR) {
     const projectModels = path.join(PROJECT_ROOT, "data", "models");
-    if (fs.existsSync(path.join(projectModels, "faster-whisper-medium", "model.bin"))) {
+    if (fs.existsSync(path.join(projectModels, "transnetv2", "transnetv2.onnx"))) {
       env.ANIVERSE_MODELS_DIR = projectModels;
     }
   }
-  console.log(`[aniverse] backend: ${python} (puerto ${BACKEND_PORT})`);
-  backendProcess = spawn(
-    python,
-    [
-      "-m", "uvicorn", "app.main:create_app", "--factory",
-      "--host", BACKEND_HOST,
-      "--port", String(BACKEND_PORT),
-    ],
+  console.log(`[aniverse] backend: ${command} (puerto ${BACKEND_PORT})`);
+  const child = spawn(
+    command,
+    BUNDLE ? [] : ["run.py"],
     {
-      cwd: BACKEND_DIR,
+      cwd: BUNDLE ? path.dirname(BUNDLE.backend) : BACKEND_DIR,
       env,
       windowsHide: true,
       stdio: ["ignore", "pipe", "pipe"],
     }
   );
-  backendProcess.stdout?.on("data", (chunk) =>
-    process.stdout.write(`[backend] ${chunk}`)
-  );
-  backendProcess.stderr?.on("data", (chunk) =>
-    process.stderr.write(`[backend] ${chunk}`)
-  );
-  // Sin este manejador, un Python inexistente cerraría la aplicación.
-  backendProcess.on("error", (error) => {
+  backendProcess = child;
+  child.stdout?.on("data", (chunk) => process.stdout.write(`[backend] ${chunk}`));
+  child.stderr?.on("data", (chunk) => process.stderr.write(`[backend] ${chunk}`));
+  // Al reiniciar, el proceso viejo no debe borrar la referencia al nuevo.
+  const forget = () => {
+    if (backendProcess === child) backendProcess = null;
+  };
+  // Sin este manejador, un ejecutable inexistente cerraría la aplicación.
+  child.on("error", (error) => {
     console.error("[aniverse] no se pudo ejecutar el backend:", error.message);
-    backendProcess = null;
+    forget();
   });
-  backendProcess.on("exit", (code) => {
+  child.on("exit", (code) => {
     console.log(`[aniverse] backend terminó (código ${code})`);
-    backendProcess = null;
+    forget();
   });
 }
 
@@ -125,7 +168,38 @@ function stopBackend() {
   }
 }
 
-function waitForBackend(timeoutMs = 30000) {
+/** ¿Hay trabajos en marcha? Reiniciar el motor los perdería. */
+function hasActiveTasks() {
+  return new Promise((resolve) => {
+    http
+      .get(`${BACKEND_URL}/api/tasks?limit=50`, (response) => {
+        let body = "";
+        response.on("data", (chunk) => (body += chunk));
+        response.on("end", () => {
+          try {
+            resolve(JSON.parse(body).items.some((task) => ["queued", "running"].includes(task.status)));
+          } catch {
+            resolve(false);
+          }
+        });
+      })
+      .on("error", () => resolve(false));
+  });
+}
+
+async function restartBackend() {
+  const old = backendProcess;
+  if (old) {
+    const ended = new Promise((resolve) => old.once("exit", resolve));
+    stopBackend();
+    await Promise.race([ended, new Promise((resolve) => setTimeout(resolve, 10000))]);
+  }
+  startBackend();
+  await waitForBackend();
+}
+
+// La primera vez, el antivirus revisa el motor y puede tardar.
+function waitForBackend(timeoutMs = 120000) {
   const deadline = Date.now() + timeoutMs;
   return new Promise((resolve, reject) => {
     const attempt = () => {
@@ -144,7 +218,9 @@ function waitForBackend(timeoutMs = 30000) {
       });
     };
     const retry = () => {
-      if (Date.now() > deadline) {
+      if (!backendProcess) {
+        reject(new Error("El motor se cerró al arrancar"));
+      } else if (Date.now() > deadline) {
         reject(new Error("El backend no respondió a tiempo"));
       } else {
         setTimeout(attempt, 400);
@@ -152,6 +228,21 @@ function waitForBackend(timeoutMs = 30000) {
     };
     attempt();
   });
+}
+
+/** @type {BrowserWindow | null} */
+let splash = null;
+
+function showSplash() {
+  splash = new BrowserWindow({
+    width: 360, height: 160, frame: false, resizable: false, backgroundColor: "#0B0F1A",
+    webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
+  });
+  const page =
+    '<meta charset="utf-8"><body style="margin:0;height:100vh;display:grid;place-content:center;' +
+    'text-align:center;background:#0B0F1A;color:#E8EDF7;font:16px system-ui"><b>AniVerse</b>' +
+    '<p style="color:#97A3BB;margin:8px 0 0">Iniciando el motor…</p>';
+  splash.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(page)}`);
 }
 
 function createWindow() {
@@ -172,7 +263,11 @@ function createWindow() {
     },
   });
 
-  mainWindow.once("ready-to-show", () => mainWindow?.show());
+  mainWindow.once("ready-to-show", () => {
+    splash?.destroy();
+    splash = null;
+    mainWindow?.show();
+  });
   mainWindow.on("closed", () => {
     mainWindow = null;
   });
@@ -182,7 +277,7 @@ function createWindow() {
     mainWindow.webContents.openDevTools({ mode: "detach" });
   } else {
     mainWindow.loadFile(
-      path.join(PROJECT_ROOT, "frontend", "dist", "index.html")
+      BUNDLE ? BUNDLE.page : path.join(PROJECT_ROOT, "frontend", "dist", "index.html")
     );
   }
 
@@ -210,6 +305,15 @@ ipcMain.handle("aniverse:pick-video", async () => {
   return result.filePaths[0];
 });
 
+ipcMain.handle("aniverse:set-mobile-access", async (_event, enabled) => {
+  if (await hasActiveTasks()) {
+    throw new Error("Hay tareas en marcha: espera a que terminen o cancélalas primero.");
+  }
+  const next = { ...readMobile(), enabled: enabled === true };
+  fs.writeFileSync(mobileFile(), JSON.stringify(next), { mode: 0o600 });
+  await restartBackend();
+});
+
 ipcMain.handle("aniverse:pick-audio", async () => {
   if (!mainWindow) return null;
   const result = await dialog.showOpenDialog(mainWindow, {
@@ -230,6 +334,7 @@ app.on("second-instance", () => {
 });
 
 app.whenReady().then(async () => {
+  showSplash();
   startBackend();
   try {
     await waitForBackend();
@@ -244,8 +349,9 @@ app.whenReady().then(async () => {
     dialog.showErrorBox(
       "AniVerse",
       "No se pudo iniciar el backend local.\n\n" +
-        "Comprueba que el entorno virtual existe (backend/.venv) y que el " +
-        `puerto ${BACKEND_PORT} no está en uso.\n\n${String(error)}`
+        (BUNDLE ? "" : "Comprueba que el entorno virtual existe (backend/.venv). ") +
+        `Comprueba que el puerto ${BACKEND_PORT} no está en uso y que el antivirus ` +
+        `no lo bloquea.\n\n${String(error)}`
     );
   }
   createWindow();

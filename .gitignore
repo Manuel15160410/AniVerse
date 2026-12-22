@@ -27,3 +27,16 @@ Thumbs.db
 .DS_Store
 .idea/
 .vscode/
+
+# Android
+mobile/.gradle/
+mobile/**/build/
+mobile/local.properties
+*.jks
+*.keystore
+
+# Empaquetado
+backend/build/
+backend/dist/
+desktop/vendor/
+desktop/release/

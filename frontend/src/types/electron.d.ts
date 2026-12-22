@@ -8,6 +8,8 @@ declare global {
       /** Selector nativo de música (ausente en versiones anteriores). */
       pickAudio?(): Promise<string | null>;
       getBackendUrl(): string | null;
+      /** Activa o desactiva el acceso desde el móvil (reinicia el motor). */
+      setMobileAccess?(enabled: boolean): Promise<void>;
       platform: string;
     };
   }

@@ -1,0 +1,203 @@
+# Construye y PRUEBA el instalador de Windows y el APK.
+#  - En un pull request que toque el empaquetado: deja los archivos como artefactos.
+#  - A mano (workflow_dispatch) en master: además publica la versión en GitHub.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publicar la versión en GitHub Releases
+        type: boolean
+        default: false
+  pull_request:
+    paths:
+      - ".github/workflows/release.yml"
+      - "desktop/**"
+      - "mobile/**"
+      - "backend/requirements.txt"
+      - "backend/run.py"
+      - "backend/aniverse-backend.spec"
+      - "backend/app/__init__.py"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: backend/requirements*.txt
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: corepack enable && corepack prepare pnpm@10.28.0 --activate
+
+      - name: Motor (PyInstaller)
+        working-directory: backend
+        run: |
+          python -m pip install -r requirements.txt "pyinstaller==6.*"
+          # faster-whisper arrastra onnxruntime (CPU) y pisa la versión DirectML.
+          python -m pip uninstall -y onnxruntime
+          python -m pip install --force-reinstall --no-deps "onnxruntime-directml>=1.20.0,<2.0"
+          pyinstaller --noconfirm --log-level WARN aniverse-backend.spec
+
+      - name: FFmpeg (compilación GPL de BtbN, con libass y x264)
+        shell: pwsh
+        working-directory: desktop
+        run: |
+          $base = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest"
+          curl.exe -fsSL --retry 3 -o checksums.txt "$base/checksums.sha256"
+          if ($LASTEXITCODE -ne 0) { throw "No se pudo leer la lista de FFmpeg" }
+          # Solo conservan las últimas ramas estables: se toma la mayor.
+          $build = Get-Content checksums.txt |
+            Select-String "^(\w{64})\s+\S*(ffmpeg-n(\d+\.\d+)-latest-win64-gpl-shared-\S+\.zip)$" |
+            ForEach-Object { $_.Matches[0] } |
+            Sort-Object { [version]$_.Groups[3].Value } | Select-Object -Last 1
+          if (-not $build) { Get-Content checksums.txt; throw "No hay una versión estable de FFmpeg" }
+          $expected = $build.Groups[1].Value
+          $name = $build.Groups[2].Value
+          Write-Output "FFmpeg: $name"
+          curl.exe -fsSL --retry 3 -o ffmpeg.zip "$base/$name"
+          if ($LASTEXITCODE -ne 0) { throw "No se pudo descargar $name" }
+          $actual = (Get-FileHash ffmpeg.zip -Algorithm SHA256).Hash
+          if ($actual -ne $expected) { throw "La huella de FFmpeg no coincide" }
+          Expand-Archive ffmpeg.zip vendor
+          $folder = Get-ChildItem vendor -Directory | Select-Object -First 1
+          New-Item -ItemType Directory vendor/ffmpeg/bin | Out-Null
+          Copy-Item "$($folder.FullName)/bin/*" vendor/ffmpeg/bin -Exclude ffplay.exe
+          Copy-Item "$($folder.FullName)/LICENSE.txt" vendor/ffmpeg/
+          "FFmpeg $name`nSHA-256 $actual`nCodigo fuente: https://github.com/BtbN/FFmpeg-Builds y https://ffmpeg.org" |
+            Out-File vendor/ffmpeg/ORIGEN.txt -Encoding utf8
+
+      - name: Interfaz
+        working-directory: frontend
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+
+      - name: Instalador
+        working-directory: desktop
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm dist
+
+      - name: Instalar en silencio y probar de extremo a extremo
+        shell: pwsh
+        working-directory: desktop
+        run: |
+          $setup = Get-ChildItem release/AniVerse-Setup-*.exe
+          $target = "$env:RUNNER_TEMP\AniVerse instalado"
+          $process = Start-Process $setup.FullName -ArgumentList "/S", "/D=$target" -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "El instalador terminó con $($process.ExitCode)" }
+          python scripts/smoke_release.py $target
+        env:
+          PYTHONUTF8: "1"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: desktop/release/AniVerse-Setup-*.exe
+          compression-level: 0
+          if-no-files-found: error
+
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.14.3"
+
+      - name: Clave de firma
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          file="$RUNNER_TEMP/aniverse.jks"
+          if [ -n "$KEYSTORE" ]; then
+            echo "$KEYSTORE" | base64 -d > "$file"
+          else
+            echo "::warning::Sin clave propia: se firma con una temporal y la próxima versión no podrá actualizar a esta."
+            PASSWORD=$(openssl rand -hex 16)
+            echo "::add-mask::$PASSWORD"
+            keytool -genkeypair -keystore "$file" -storepass "$PASSWORD" -alias aniverse \
+              -keyalg RSA -keysize 3072 -validity 10000 -dname "CN=AniVerse"
+          fi
+          echo "ANIVERSE_KEYSTORE=$file" >> "$GITHUB_ENV"
+          echo "ANIVERSE_KEYSTORE_PASSWORD=$PASSWORD" >> "$GITHUB_ENV"
+
+      - name: APK
+        working-directory: mobile
+        run: |
+          gradle --no-daemon lintRelease assembleRelease
+          version=$(sed -n 's/.*versionName "\(.*\)".*/\1/p' app/build.gradle)
+          mkdir -p out && cp app/build/outputs/apk/release/app-release.apk "out/AniVerse-$version.apk"
+          "$(ls -d $ANDROID_HOME/build-tools/* | tail -1)/apksigner" verify --verbose out/*.apk
+
+      # --- prueba en un Android emulado contra el motor real
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: backend/requirements*.txt
+      - name: Motor para la prueba
+        run: |
+          sudo apt-get update && sudo apt-get install -y ffmpeg
+          python -m pip install -r backend/requirements.txt
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: Probar en el emulador
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: bash mobile/scripts/smoke.sh mobile/out/*.apk
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-pruebas
+          path: mobile/out/*.png
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android
+          path: mobile/out/*.apk
+          if-no-files-found: error
+
+  publish:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/master'
+    needs: [windows, android]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: files
+      - name: Publicar
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(node -p "require('./desktop/package.json').version")
+          mkdir assets && cp files/windows/*.exe files/android/*.apk assets/
+          (cd assets && sha256sum * > SHA256SUMS.txt)
+          gh release create "v$version" assets/* --target "$GITHUB_SHA" --latest \
+            --title "AniVerse v$version" --notes-file "docs/releases/v$version.md"

@@ -1,0 +1,41 @@
+plugins {
+    id "com.android.application"
+}
+
+def keystorePath = System.getenv("ANIVERSE_KEYSTORE")
+
+android {
+    namespace "app.aniverse.shorts"
+    compileSdk 35
+
+    defaultConfig {
+        applicationId "app.aniverse.shorts"
+        minSdk 29 // DownloadManager guarda en Descargas sin pedir permisos
+        targetSdk 35
+        versionCode 1
+        versionName "0.0.1"
+    }
+
+    signingConfigs {
+        release {
+            if (keystorePath) {
+                storeFile file(keystorePath)
+                storePassword System.getenv("ANIVERSE_KEYSTORE_PASSWORD")
+                keyAlias "aniverse"
+                keyPassword System.getenv("ANIVERSE_KEYSTORE_PASSWORD")
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            if (keystorePath) signingConfig signingConfigs.release
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
