@@ -901,3 +901,18 @@ def test_clip_is_extended_to_the_outcome():
 
     draft = draft_candidates_from_moments([], extra_windows=[best])[0]
     assert (draft.start, draft.end) == (best[0].start, best[-1].end)
+
+
+def test_words_start_when_the_voice_is_heard():
+    from app.analysis.asr import align_to_speech
+
+    speech = [(10.0, 12.0), (15.0, 16.0)]
+    assert align_to_speech([[9.6, 10.4, "Hola,"], [10.4, 12.7, "Goku"]], speech) == [
+        [9.95, 10.4, "Hola,"], [10.4, 12.0, "Goku"]
+    ]
+    moved = align_to_speech([[14.2, 14.5, "No"], [14.5, 14.9, "te"], [14.9, 15.8, "vayas"]], speech)
+    assert moved[0][0] == 14.95 and moved[-1][1] <= 16.0
+    assert all(a[1] <= b[0] and a[0] < a[1] for a, b in zip(moved, moved[1:]))
+    # Sin voz cerca (un susurro que el detector no ve) no se toca nada.
+    assert align_to_speech([[5.0, 5.5, "eh"]], speech) == [[5.0, 5.5, "eh"]]
+    assert align_to_speech([[1.0, 1.5, "ya"]], []) == [[1.0, 1.5, "ya"]]

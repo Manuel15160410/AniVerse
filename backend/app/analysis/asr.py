@@ -123,6 +123,44 @@ def speech_windows(
     return windows
 
 
+def align_to_speech(
+    words: list[list], speech: list[tuple[float, float]], *, reach: float = 1.5, lead: float = 0.05
+) -> list[list]:
+    """Ancla las palabras a la voz real.
+
+    Whisper adelanta unos 0,4 s la primera palabra tras un silencio y estira la
+    última: el subtítulo salía antes de oírse. Aquí ninguna palabra empieza en
+    silencio si la voz arranca poco después, ni sigue tras callar.
+    """
+    aligned: list[list] = []
+    index = 0
+    for position, (start, end, word) in enumerate(words):
+        while index < len(speech) and speech[index][1] <= start + 0.05:
+            index += 1
+        if index < len(speech):
+            onset, offset = speech[index]
+            if start < onset - lead and onset - start <= reach:
+                # Las palabras que caen enteras antes de la voz se reparten su
+                # arranque con la siguiente que ya cae dentro.
+                early = position
+                while early < len(words) and words[early][1] <= onset + 0.1:
+                    early += 1
+                until = words[early][1] if early < len(words) else offset
+                pending = words[position : early + 1]
+                share = max(0.08, min(0.4, (until - onset) / max(1, len(pending))))
+                start = onset - lead
+                end = max(end, start + share) if len(pending) == 1 else start + share
+            if start < offset < end:
+                following = speech[index + 1][0] if index + 1 < len(speech) else float("inf")
+                if end < following:  # si no, la palabra cruza una pausa breve
+                    end = max(offset, start + 0.08)
+        if aligned and start < aligned[-1][1]:
+            start = aligned[-1][1]
+            end = max(end, start + 0.08)
+        aligned.append([round(start, 3), round(end, 3), word])
+    return aligned
+
+
 def join_pieces(pieces: list[tuple[float, float, str]]) -> list[list]:
     """Une los trozos de una misma palabra: « Kaio» + «-sama», « 12» + «.909»."""
     words: list[list] = []
@@ -230,6 +268,13 @@ class WhisperASR:
             windows = speech_windows(
                 [(item["start"] / 16000, item["end"] / 16000) for item in speech], len(audio) / 16000
             )
+            # Límites finos de la voz, para sincronizar las palabras.
+            voiced = [
+                (item["start"] / 16000, item["end"] / 16000)
+                for item in get_speech_timestamps(
+                    audio, VadOptions(threshold=0.5, min_silence_duration_ms=250, speech_pad_ms=0)
+                )
+            ]
             if not windows:
                 return {"language": language, "language_probability": language_probability, "segments": []}
             segments, info = self.pipeline.transcribe(
@@ -269,6 +314,7 @@ class WhisperASR:
                         }
                     )
                 for phrase in split_phrases(words):
+                    phrase = align_to_speech(phrase, voiced)
                     spoken = " ".join(word for _, _, word in phrase)
                     if is_prompt_echo(spoken, prompt) or is_invented(spoken):
                         continue
