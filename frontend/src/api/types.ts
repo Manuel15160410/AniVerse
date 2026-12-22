@@ -372,6 +372,7 @@ export interface ShortCue {
 export interface ShortEdit {
   hook_text: string;
   hook_seconds: number;
+  hook_always: boolean;
   speed: number;
   volume: number;
   normalize_audio: boolean;
@@ -511,7 +512,7 @@ export interface ShortUpdatePayload extends Partial<ShortEdit> {
   subtitle_enabled?: boolean;
   subtitle_burned_in?: boolean;
   subtitle_style?: Record<string, unknown>;
-  reframe_mode?: "center" | "smart" | "blur" | "manual";
+  reframe_mode?: "center" | "smart" | "blur" | "manual" | "framed";
   x_offset?: number;
   y_offset?: number;
   target_seconds?: number;

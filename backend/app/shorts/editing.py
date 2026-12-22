@@ -25,6 +25,7 @@ from app.db.models import (
 from app.shorts.subtitles import (
     SubtitleCue,
     SubtitleStyle,
+    TimedWord,
     collect_cues_for_window,
     normalize_cues,
     render_ass,
@@ -40,6 +41,7 @@ MAX_CLIP_SECONDS = 180.0
 DEFAULT_EDIT: dict[str, Any] = {
     "hook_text": "",
     "hook_seconds": 3.0,
+    "hook_always": False,
     "speed": 1.0,
     "volume": 1.0,
     "normalize_audio": True,
@@ -141,7 +143,13 @@ def write_subtitle_files(subtitle: ShortSubtitle, directory: Path, *, speed: flo
 
 
 def write_burn_file(
-    subtitle: ShortSubtitle | None, edit: dict[str, Any], directory: Path
+    subtitle: ShortSubtitle | None,
+    edit: dict[str, Any],
+    directory: Path,
+    *,
+    framed: bool = False,
+    clip_seconds: float = MAX_CLIP_SECONDS,
+    timed_words: list[TimedWord] | None = None,
 ) -> Path | None:
     """ASS que se quema en el render: subtítulos activos + título de gancho."""
     burn = bool(subtitle and subtitle.available and subtitle.enabled and subtitle.burned_in)
@@ -156,6 +164,9 @@ def write_burn_file(
             style_from_record(subtitle),
             hook_text=hook,
             hook_seconds=float(edit["hook_seconds"]) * float(edit["speed"]),
+            hook_until=clip_seconds if edit["hook_always"] else None,
+            framed=framed,
+            timed_words=timed_words,
         ),
         encoding="utf-8",
     )

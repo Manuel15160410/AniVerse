@@ -160,7 +160,7 @@ def test_edited_export_applies_trim_speed_fps_and_effects(client, short, data_di
     assert float(_probe(export, "stream=duration")) == pytest.approx(4.0, abs=0.15)
     assert float(_probe(export, "stream=duration", "a:0")) == pytest.approx(4.0, abs=0.15)
     burned = (export.parent / "burn.ass").read_text(encoding="utf-8")
-    assert "¡Mira (esto)!" in burned and "Hola a todos" in burned
+    assert "¡MIRA (ESTO)!" in burned and "{\\c&H00FFFF&}HOLA{\\r} A TODOS" in burned
     # Los archivos descargables siguen el tiempo del vídeo final (velocidad x2).
     assert "00:00:00,500 --> 00:00:01,500" in client.get(f"/api/shorts/{short['id']}/subtitles/srt").text
 
@@ -426,3 +426,89 @@ def test_publish_kit_uses_narrative_titles_and_series_hashtags():
     candidate = ShortCandidate(title="Son Goku se enfrenta a Vegeta", category_summary_json=summary)
     kit = publish_kit(candidate, Episode(title="Dragon Ball Super - Episodio 12"))
     assert kit["title"] == "Son Goku se enfrenta a Vegeta #dragonballsuper #songoku #anime"
+
+
+# ---------------------------------------------- estilo «palabra a palabra»
+
+
+def _word_dialogues(cues, words=None, **style):
+    output = render_ass(cues, SubtitleStyle(animation="words", uppercase=True, **style), timed_words=words)
+    events = [line.split(",", 9) for line in output.splitlines() if line.startswith("Dialogue")]
+    return [(event[1], event[2], event[9]) for event in events]
+
+
+def test_words_are_highlighted_at_their_spoken_time():
+    words = [(1.0, 1.3, "¿Qué"), (1.3, 1.8, "piensas"), (1.8, 2.2, "hacer?"), (2.3, 2.9, "Nada.")]
+    events = _word_dialogues([SubtitleCue(1.0, 3.0, "¿Qué piensas\nhacer? Nada.")], words)
+    yellow = "{\\c&H00FFFF&}"
+    assert events == [
+        ("0:00:01.00", "0:00:01.30", f"{yellow}¿QUÉ{{\\r}} PIENSAS HACER?"),
+        ("0:00:01.30", "0:00:01.80", f"¿QUÉ {yellow}PIENSAS{{\\r}} HACER?"),
+        ("0:00:01.80", "0:00:02.30", f"¿QUÉ PIENSAS {yellow}HACER?{{\\r}}"),
+        ("0:00:02.30", "0:00:03.02", f"{yellow}NADA.{{\\r}}"),
+    ]
+
+
+def test_edited_or_untimed_words_never_overlap_and_keep_text():
+    words = [(0.0, 0.5, "De"), (0.5, 1.0, "acuerdo"), (1.0, 1.4, "Coco,")]
+    for timed in (words, None):
+        events = _word_dialogues([SubtitleCue(0, 2, "De acuerdo Goku, mátame ahora mismo")], timed)
+        assert len(events) == 6
+        assert all(start < end for start, end, _ in events)
+        assert all(first[1] <= second[0] for first, second in zip(events, events[1:]))
+        assert "GOKU," in events[2][2]
+
+
+def test_moved_cue_ignores_original_speech_time():
+    events = _word_dialogues([SubtitleCue(10, 11, "Hola")], [(1.0, 1.5, "Hola")])
+    assert events[0][0] == "0:00:10.00"
+
+
+def test_framed_mode_leaves_black_bars(tmp_path):
+    source, output = tmp_path / "v.mp4", tmp_path / "o.mp4"
+    subprocess.run(
+        [FFMPEG_BINARY, "-y", "-v", "error", "-f", "lavfi", "-i", "color=white:s=640x360:r=24:d=1", str(source)],
+        check=True, timeout=60, creationflags=_CREATION_FLAGS,
+    )
+    plan = compute_plan(640, 360, mode="framed", track=[(0.0, 0.5)], dst_width=1080, dst_height=1920)
+    request = RenderRequest(
+        source_path=source, output_path=output, start_seconds=0, duration_seconds=1, plan=plan,
+        kind="preview", source_has_audio=False, color="vivid", remaster=True,
+    )
+    run_render_with_progress(_Binaries(), request)
+    column = subprocess.run(
+        [FFMPEG_BINARY, "-v", "error", "-i", str(output), "-frames:v", "1",
+         "-vf", "crop=2:1920:540:0,scale=1:1920,format=gray", "-f", "rawvideo", "-"],
+        check=True, capture_output=True, timeout=60, creationflags=_CREATION_FLAGS,
+    ).stdout
+    assert len(column) == 1920
+    assert max(column[:290]) < 40 and max(column[1640:]) < 40
+    assert min(column[320:1600]) > 200
+
+
+def test_migration_adds_word_times_to_existing_database(tmp_path):
+    from sqlalchemy import text
+
+    from app.db.database import create_engine_for
+    from app.db.migrations import ensure_schema
+
+    engine = create_engine_for(tmp_path / "vieja.db")
+    ensure_schema(engine)
+    with engine.begin() as conn:
+        conn.execute(text("ALTER TABLE transcript_segments DROP COLUMN words_json"))
+        conn.execute(text("DELETE FROM schema_migrations WHERE version = '0004'"))
+        conn.execute(text(
+            "INSERT INTO transcript_segments (session_id, episode_id, start_seconds, end_seconds, text, is_low_confidence) "
+            "VALUES ('s', 'e', 0, 1, 'hola', 0)"
+        ))
+    assert ensure_schema(engine) == ["0004:tiempos_por_palabra"]
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT text, words_json FROM transcript_segments")).one() == ("hola", None)
+    engine.dispose()
+
+
+def test_fixed_title_covers_whole_clip_over_the_frame():
+    output = render_ass([], hook_text="Goku y Krilin", hook_until=58.0, framed=True)
+    assert "Dialogue: 1,0:00:00.00,0:00:58.00,Hook,,0,0,0,,GOKU Y KRILIN" in output
+    assert ",2,50,50,1626,1" in output
+    assert "0:00:03.00,Hook" in render_ass([], hook_text="Goku", hook_seconds=3)

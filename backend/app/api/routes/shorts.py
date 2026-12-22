@@ -80,7 +80,7 @@ from app.shorts.editing import (
     trim_clip,
     write_subtitle_files,
 )
-from app.shorts.reframe import REFRAME_MODES, compute_plan
+from app.shorts.reframe import REFRAME_MODES, TRACKED_MODES, compute_plan
 from app.shorts.render import RenderError, RenderRequest, run_frame_preview
 from app.shorts.service import (
     BUILD_JOB_TYPE,
@@ -557,6 +557,7 @@ def update_short(
                 "font_name", "font_size", "bold", "primary_colour", "outline_colour",
                 "back_colour", "outline", "shadow", "border_style", "alignment",
                 "margin_v", "margin_h", "max_chars_per_line", "max_lines",
+                "animation", "words_per_group", "uppercase", "highlight_colour",
             }
             subtitle.style_json = {
                 **previous_style,
@@ -701,7 +702,7 @@ async def get_frame_preview(
 
     center: float | None = None
     try:
-        if effective_mode == "smart":
+        if effective_mode in TRACKED_MODES:
             track = await asyncio.to_thread(
                 ensure_track,
                 request.app.state.session_factory,

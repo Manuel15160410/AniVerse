@@ -14,6 +14,7 @@ Reglas del proyecto:
 
 from __future__ import annotations
 
+import difflib
 import re
 import textwrap
 from dataclasses import dataclass, field
@@ -46,15 +47,32 @@ class SubtitleStyle:
     margin_h: int = 60
     max_chars_per_line: int = DEFAULT_CHARS_PER_LINE
     max_lines: int = MAX_LINES
+    #: "words" = pocas palabras a la vez, resaltando la que suena.
+    animation: str = "none"
+    words_per_group: int = 3
+    uppercase: bool = False
+    highlight_colour: str = "&H0000FFFF"  # amarillo
+
+    @classmethod
+    def for_shorts(cls) -> "SubtitleStyle":
+        """Estilo inicial de los Shorts nuevos."""
+        return cls(
+            font_name="Poppins", font_size=90, bold=True, outline=4.0, shadow=2.0,
+            margin_v=658, animation="words", uppercase=True,
+        )
 
     def validate(self) -> None:
         if not _FONT_PATTERN.fullmatch(str(self.font_name)):
             raise ValueError("nombre de fuente no válido.")
-        for colour in (self.primary_colour, self.outline_colour, self.shadow_colour, self.back_colour):
+        for colour in (self.primary_colour, self.outline_colour, self.shadow_colour, self.back_colour, self.highlight_colour):
             if not _COLOUR_PATTERN.fullmatch(str(colour)):
                 raise ValueError(f"color ASS inválido: {colour}")
         if not 1 <= int(self.alignment) <= 9:
             raise ValueError("alignment ASS inválido (1-9).")
+        if self.animation not in ("none", "words"):
+            raise ValueError("animation debe ser none o words.")
+        if not 1 <= int(self.words_per_group) <= 6:
+            raise ValueError("words_per_group debe estar entre 1 y 6.")
         if self.border_style not in (1, 3):
             raise ValueError("border_style debe ser 1 (contorno) o 3 (fondo).")
         if not 1 <= self.max_lines <= 3:
@@ -292,6 +310,97 @@ def render_vtt(cues: list[SubtitleCue]) -> str:
     return "\n".join(blocks).rstrip() + "\n"
 
 
+TimedWord = tuple[float, float, str]
+
+
+def _normalize_word(word: str) -> str:
+    return re.sub(r"[^\w]", "", word).lower()
+
+
+def time_cue_words(
+    cues: list[SubtitleCue], timed_words: list[TimedWord] | None
+) -> list[list[TimedWord]]:
+    """Asigna a cada palabra de los carteles su instante real.
+
+    El texto manda (puede estar editado a mano): se alinea con las palabras de
+    la transcripción y las que no coinciden se reparten según su longitud.
+    """
+    words = [(position, word) for position, cue in enumerate(cues) for word in cue.text.split()]
+    spoken = timed_words or []
+    matcher = difflib.SequenceMatcher(
+        None,
+        [_normalize_word(word) for _, word in words],
+        [_normalize_word(word) for _, _, word in spoken],
+        autojunk=False,
+    )
+    known: dict[int, tuple[float, float]] = {}
+    for block in matcher.get_matching_blocks():
+        for offset in range(block.size):
+            cue = cues[words[block.a + offset][0]]
+            start, end, _ = spoken[block.b + offset]
+            # Si el usuario movió el cartel, sus tiempos mandan.
+            if cue.start - 0.5 <= start <= cue.end:
+                known[block.a + offset] = (start, end)
+
+    result: list[list[TimedWord]] = [[] for _ in cues]
+    index = 0
+    for position, cue in enumerate(cues):
+        texts = cue.text.split()
+        total = sum(len(text) + 1 for text in texts) or 1
+        elapsed = 0
+        cursor = cue.start
+        for text in texts:
+            estimated = cue.start + (cue.end - cue.start) * elapsed / total
+            elapsed += len(text) + 1
+            estimated_end = cue.start + (cue.end - cue.start) * elapsed / total
+            start, end = known.get(index, (estimated, estimated_end))
+            start = max(cursor, start)
+            end = max(start + 0.05, end)
+            result[position].append((start, end, text))
+            cursor = start + 0.02
+            index += 1
+    return result
+
+
+def _word_events(
+    cues: list[SubtitleCue], style: SubtitleStyle, timed_words: list[TimedWord] | None
+) -> list[str]:
+    """Un evento por palabra: el grupo visible con la palabra actual en color."""
+    groups: list[list[TimedWord]] = []
+    for words in time_cue_words(cues, timed_words):
+        group: list[TimedWord] = []
+        for word in words:
+            pause = bool(group) and word[0] - group[-1][1] > 0.6
+            if len(group) >= style.words_per_group or pause:
+                groups.append(group)
+                group = []
+            group.append(word)
+            if word[2].rstrip("\"»”)").endswith((".", "!", "?", "…")):
+                groups.append(group)
+                group = []
+        if group:
+            groups.append(group)
+
+    colour = f"&H{style.highlight_colour[-6:]}&"
+    events: list[str] = []
+    for number, group in enumerate(groups):
+        limit = groups[number + 1][0][0] if number + 1 < len(groups) else float("inf")
+        texts = [_ass_text(word.upper() if style.uppercase else word) for _, _, word in group]
+        for position, (start, end, _) in enumerate(group):
+            # Sin parpadeo entre palabras; el grupo desaparece al callar.
+            until = min(group[position + 1][0] if position + 1 < len(group) else end + 0.12, limit)
+            if until - start < 0.01:
+                continue
+            shown = " ".join(
+                f"{{\\c{colour}}}{text}{{\\r}}" if other == position else text
+                for other, text in enumerate(texts)
+            )
+            events.append(
+                f"Dialogue: 0,{_ass_time(start)},{_ass_time(until)},AniVerse,,0,0,0,,{shown}"
+            )
+    return events
+
+
 _ASS_HEADER = (
     "[Script Info]\n"
     "; AniVerse Shorts Generator — subtítulos locales (sin traducción automática)\n"
@@ -307,8 +416,8 @@ _ASS_HEADER = (
     "BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
     "Style: AniVerse,{font},{size},{primary},&H000000FF,{outline_c},{back_c},{bold},0,0,0,"
     "100,100,0,0,{border_style},{outline},{shadow},{alignment},{margin_h},{margin_h},{margin_v},1\n"
-    "Style: Hook,{font},92,&H00FFFFFF,&H000000FF,&H00000000,&H60000000,-1,0,0,0,"
-    "100,100,0,0,1,6,2,8,70,70,260,1\n"
+    "Style: Hook,Barlow Condensed,{hook_size},&H00FFFFFF,&H000000FF,&H00000000,&H60000000,-1,0,0,0,"
+    "100,100,0,0,1,{hook_outline},0,{hook_alignment},50,50,{hook_margin},1\n"
     "\n"
     "[Events]\n"
     "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
@@ -327,6 +436,9 @@ def render_ass(
     *,
     hook_text: str = "",
     hook_seconds: float = 3.0,
+    hook_until: float | None = None,
+    framed: bool = False,
+    timed_words: list[TimedWord] | None = None,
 ) -> str:
     """ASS con estilo configurable (PlayRes 1080×1920)."""
     style = style or SubtitleStyle()
@@ -344,19 +456,29 @@ def render_ass(
         alignment=int(style.alignment),
         margin_h=int(style.margin_h),
         margin_v=int(style.margin_v),
+        # Con marco, el título se apoya en el borde superior de la imagen y crece
+        # hacia arriba, sobre la barra negra; sin marco va sobre la imagen.
+        hook_size=89 if framed else 110,
+        hook_outline=0 if framed else 6,
+        hook_alignment=2 if framed else 8,
+        hook_margin=1626 if framed else 260,
     )
     lines: list[str] = []
+    if style.animation == "words":
+        lines += _word_events(cues, style, timed_words)
+        cues = []
     for cue in cues:
-        text = _ass_text(cue.text)
+        text = _ass_text(cue.text.upper() if style.uppercase else cue.text)
         if cue.low_confidence:
             text = f"{{\\i1}}{text}{{\\i0}}"
         lines.append(
             f"Dialogue: 0,{_ass_time(cue.start)},{_ass_time(cue.end)},AniVerse,,0,0,0,,{text}"
         )
     if hook_text.strip():
+        fade = "" if hook_until else "{\\fad(150,250)}"
         lines.append(
-            f"Dialogue: 1,{_ass_time(0)},{_ass_time(hook_seconds)},Hook,,0,0,0,,"
-            f"{{\\fad(150,250)}}{_ass_text(hook_text.strip())}"
+            f"Dialogue: 1,{_ass_time(0)},{_ass_time(hook_until or hook_seconds)},Hook,,0,0,0,,"
+            f"{fade}{_ass_text(hook_text.strip().upper())}"
         )
     return header + "\n".join(lines) + "\n"
 

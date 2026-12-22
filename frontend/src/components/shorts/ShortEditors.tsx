@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { ShortDetail } from "../../api/types";
+import type { ShortDetail, ShortUpdatePayload } from "../../api/types";
 import { api } from "../../api/client";
 
 export interface SubtitleStyleState {
@@ -15,6 +15,10 @@ export interface SubtitleStyleState {
   alignment: number;
   margin_v: number;
   max_chars_per_line: number;
+  animation: string;
+  words_per_group: number;
+  uppercase: boolean;
+  highlight_colour: string;
 }
 
 const ALIGNMENT_OPTIONS: ReadonlyArray<{ value: number; label: string }> = [
@@ -23,18 +27,24 @@ const ALIGNMENT_OPTIONS: ReadonlyArray<{ value: number; label: string }> = [
   { value: 5, label: "Centro" },
 ];
 
+const PHRASES = { animation: "none", uppercase: false, bold: true, border_style: 1, margin_v: 340 };
+
 const STYLE_PRESETS: ReadonlyArray<{ label: string; style: Partial<SubtitleStyleState> }> = [
   {
-    label: "Clásico",
-    style: { font_name: "Arial", font_size: 58, primary_colour: "&H00FFFFFF", outline_colour: "&H00000000", outline: 3, shadow: 1, border_style: 1 },
+    label: "Palabra a palabra",
+    style: {
+      font_name: "Poppins", font_size: 90, bold: true, primary_colour: "&H00FFFFFF",
+      outline_colour: "&H00000000", highlight_colour: "&H0000FFFF", outline: 4, shadow: 2,
+      border_style: 1, alignment: 2, margin_v: 658, animation: "words", words_per_group: 3, uppercase: true,
+    },
   },
   {
-    label: "Amarillo anime",
-    style: { font_name: "Trebuchet MS", font_size: 68, primary_colour: "&H0000E5FF", outline_colour: "&H00000000", outline: 5, shadow: 1, border_style: 1 },
+    label: "Frases clásicas",
+    style: { ...PHRASES, font_name: "Arial", font_size: 58, primary_colour: "&H00FFFFFF", outline_colour: "&H00000000", outline: 3, shadow: 1 },
   },
   {
-    label: "Impacto",
-    style: { font_name: "Impact", font_size: 80, primary_colour: "&H00FFFFFF", outline_colour: "&H00000000", outline: 6, shadow: 2, border_style: 1 },
+    label: "Frases en amarillo",
+    style: { ...PHRASES, font_name: "Trebuchet MS", font_size: 68, primary_colour: "&H0000E5FF", outline_colour: "&H00000000", outline: 5, shadow: 1 },
   },
 ];
 
@@ -65,6 +75,10 @@ export function SubtitleStyleEditor({
     alignment: Number(style.alignment ?? 2),
     margin_v: Number(style.margin_v ?? 340),
     max_chars_per_line: Number(style.max_chars_per_line ?? 34),
+    animation: style.animation ?? "none",
+    words_per_group: Number(style.words_per_group ?? 3),
+    uppercase: Boolean(style.uppercase ?? false),
+    highlight_colour: style.highlight_colour ?? "&H0000FFFF",
   });
   const [enabled, setEnabled] = useState(subtitle?.enabled ?? true);
   const [saving, setSaving] = useState(false);
@@ -130,7 +144,7 @@ export function SubtitleStyleEditor({
             onChange={(event) => update({ font_name: event.target.value })}
           >
             <option value="Arial">Arial</option>
-            <option value="Montserrat">Montserrat</option>
+            <option value="Poppins">Poppins</option>
             <option value="Verdana">Verdana</option>
             <option value="Trebuchet MS">Trebuchet MS</option>
             <option value="Impact">Impact</option>
@@ -164,7 +178,7 @@ export function SubtitleStyleEditor({
           <input
             type="range"
             min={60}
-            max={900}
+            max={1500}
             step={10}
             value={state.margin_v}
             onChange={(event) => update({ margin_v: Number(event.target.value) })}
@@ -188,6 +202,33 @@ export function SubtitleStyleEditor({
             max={6}
             value={state.shadow}
             onChange={(event) => update({ shadow: Number(event.target.value) })}
+          />
+        </label>
+        <label className="checkbox">
+          <input
+            type="checkbox"
+            checked={state.animation === "words"}
+            onChange={(event) => update({ animation: event.target.checked ? "words" : "none" })}
+          />
+          Resaltar la palabra que suena
+        </label>
+        <label className="checkbox">
+          <input
+            type="checkbox"
+            checked={state.uppercase}
+            onChange={(event) => update({ uppercase: event.target.checked })}
+          />
+          Mayúsculas
+        </label>
+        <label>
+          Palabras a la vez ({state.words_per_group})
+          <input
+            type="range"
+            min={1}
+            max={6}
+            disabled={state.animation !== "words"}
+            value={state.words_per_group}
+            onChange={(event) => update({ words_per_group: Number(event.target.value) })}
           />
         </label>
         <label>
@@ -224,6 +265,14 @@ export function SubtitleStyleEditor({
             type="color"
             value={assColourToHex(state.primary_colour)}
             onChange={(event) => update({ primary_colour: hexToAssColour(event.target.value, state.primary_colour) })}
+          />
+        </label>
+        <label>
+          Palabra actual
+          <input
+            type="color"
+            value={assColourToHex(state.highlight_colour)}
+            onChange={(event) => update({ highlight_colour: hexToAssColour(event.target.value, state.highlight_colour) })}
           />
         </label>
         <label>
@@ -329,7 +378,7 @@ export function ReframeEditor({
     setError(null);
     try {
       await api.updateShort(detail.candidate.id, {
-        reframe_mode: mode as "center" | "smart" | "blur" | "manual",
+        reframe_mode: mode as ShortUpdatePayload["reframe_mode"],
         x_offset: xOffset,
         y_offset: yOffset,
       });
@@ -352,8 +401,9 @@ export function ReframeEditor({
         <label>
           Modo
           <select value={mode} onChange={(event) => setMode(event.target.value)}>
+            <option value="framed">Marco con barras negras (sigue la acción)</option>
             <option value="center">Centrado (recorte)</option>
-            <option value="smart">Inteligente (sigue la acción en cada plano)</option>
+            <option value="smart">Pantalla completa (sigue la acción)</option>
             <option value="blur">Fondo desenfocado (sin recorte)</option>
             <option value="manual">Manual (con offsets)</option>
           </select>

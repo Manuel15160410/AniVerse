@@ -180,7 +180,7 @@ class TestLibrary:
         assert detail["candidate"]["subtitles_available"] is True
         assert detail["subtitles"]["is_original_language"] is True
         assert detail["subtitles"]["translated"] is False
-        assert detail["reframe"]["mode"] in ("center", "smart")
+        assert detail["reframe"]["mode"] == "framed"
         assert detail["cut_points"], "deben existir puntos de corte registrados"
 
         updated = client.patch(f"/api/shorts/{target_id}", json={

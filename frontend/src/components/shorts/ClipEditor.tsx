@@ -168,7 +168,7 @@ export function MontageEditor(props: EditorProps) {
           <input type="text" maxLength={200} value={title} onChange={(event) => setTitle(event.target.value)} />
         </label>
         <label>
-          Texto gancho en pantalla
+          Título en pantalla
           <input
             type="text"
             maxLength={120}
@@ -178,11 +178,20 @@ export function MontageEditor(props: EditorProps) {
           />
         </label>
         <label>
-          Gancho visible ({edit.hook_seconds} s)
+          Título visible ({edit.hook_always ? "todo el clip" : `${edit.hook_seconds} s`})
           <input
+            disabled={edit.hook_always}
             type="range" min={1} max={10} step={0.5} value={edit.hook_seconds}
             onChange={(event) => patch({ hook_seconds: Number(event.target.value) })}
           />
+        </label>
+        <label className="checkbox">
+          <input
+            type="checkbox"
+            checked={edit.hook_always}
+            onChange={(event) => patch({ hook_always: event.target.checked })}
+          />
+          Título fijo todo el clip
         </label>
         <label>
           Velocidad ({edit.speed}×)

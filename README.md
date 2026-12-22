@@ -139,7 +139,7 @@ Cubren sistema, proyectos, importación y render con **ffprobe/ffmpeg reales**, 
 
 ## Licencias de terceros (resumen)
 
-Todo el código de `backend/`, `frontend/` y `desktop/` es original de AniVerse. Dependencias con licencias permisivas: FastAPI/Pydantic (MIT), SQLAlchemy (MIT), uvicorn (BSD-3), React/Vite (MIT), TypeScript (Apache-2.0), Electron (MIT), SQLite (dominio público). **No** se usa código de SupoClip (licencia no comercial; ver auditoría). FFmpeg: la build instalada (gyan.dev) es GPLv3 — para distribución comercial usar build LGPL o binario provisto por el usuario. Detalle completo en [`docs/FASE1_AUDITORIA.md`](docs/FASE1_AUDITORIA.md).
+Todo el código de `backend/`, `frontend/` y `desktop/` es original de AniVerse. Fuentes Poppins y Barlow Condensed incluidas (SIL OFL). Dependencias con licencias permisivas: FastAPI/Pydantic (MIT), SQLAlchemy (MIT), uvicorn (BSD-3), React/Vite (MIT), TypeScript (Apache-2.0), Electron (MIT), SQLite (dominio público). **No** se usa código de SupoClip (licencia no comercial; ver auditoría). FFmpeg: la build instalada (gyan.dev) es GPLv3 — para distribución comercial usar build LGPL o binario provisto por el usuario. Detalle completo en [`docs/FASE1_AUDITORIA.md`](docs/FASE1_AUDITORIA.md).
 
 ## Motor de análisis de anime (Fase 3)
 
@@ -202,13 +202,15 @@ episodio, con la duración y cantidad que elijas.
 
 **Editor** (pestañas bajo el reproductor):
 
-- **Montaje**: entrada y salida sobre fotogramas reales, texto gancho, velocidad,
+- **Montaje**: entrada y salida sobre fotogramas reales, título (unos segundos o fijo todo el clip), velocidad,
   volumen, igualado a −14 LUFS, fundidos, color y fps.
   También remasteriza (menos ruido, líneas más nítidas; filtros de FFmpeg, no IA) y mezcla
   **música de fondo** propia, que baja sola cuando hay diálogo.
-- **Subtítulos**: texto y tiempos de cada cartel, y estilos predefinidos.
-- **Encuadre 9:16**: el modo inteligente localiza la acción en cada plano y salta con
-  el corte. Mide movimiento, no reconoce caras.
+- **Subtítulos**: por defecto palabra a palabra (hasta 3 a la vez, en mayúsculas y con la
+  que suena en amarillo). También frases clásicas, y texto y tiempos editables. Los episodios
+  analizados con versiones anteriores reparten los tiempos: vuelve a analizarlos para que sean exactos.
+- **Encuadre 9:16**: por defecto un marco con barras negras; también pantalla completa o
+  fondo desenfocado. Localiza la acción en cada plano y salta con el corte. Mide movimiento, no reconoce caras.
 - **YouTube**: título en presente con el personaje delante («Goku se enfrenta a Vegeta»),
   descripción y hashtags de la serie. Son propuestas a revisar: salen de las etiquetas del
   análisis o, si está disponible, del LLM local.

@@ -8,6 +8,8 @@ Modos:
 - ``center``: recorte centrado horizontal.
 - ``smart``: el centro horizontal se fija POR PLANO según dónde se concentra el
   movimiento (``tracking.py``); el encuadre solo salta en los cambios de plano.
+- ``framed``: como smart, pero dentro de un marco con barras negras arriba y
+  abajo; enseña casi un 50 % más de escena y deja sitio para los textos.
 - ``blur``: contenido completo encajado + fondo desenfocado que llena 9:16.
 - ``manual``: como center/smart pero con offsets del usuario (-100..100 % del
   margen horizontal/vertical).
@@ -18,13 +20,23 @@ Nunca se recorta automáticamente si el modo ``blur`` protege la composición.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from pathlib import Path
+
+#: Fuentes incluidas (Poppins, licencia OFL): iguales en cualquier equipo.
+FONTS_DIR = Path(__file__).resolve().parents[1] / "assets" / "fonts"
 
 EXPORT_WIDTH = 1080
 EXPORT_HEIGHT = 1920
 PREVIEW_WIDTH = 720
 PREVIEW_HEIGHT = 1280
 
-REFRAME_MODES = ("center", "smart", "blur", "manual")
+REFRAME_MODES = ("center", "smart", "blur", "manual", "framed")
+#: Modos que siguen la acción plano a plano (``tracking.py``).
+TRACKED_MODES = ("smart", "framed")
+
+#: Modo framed: alto y posición de la imagen respecto al vídeo 9:16.
+FRAME_HEIGHT_RATIO = 0.684
+FRAME_TOP_RATIO = 0.158
 
 
 @dataclass
@@ -75,6 +87,10 @@ class ReframePlan:
         }
 
 
+def _even(value: float) -> int:
+    return int(round(value / 2)) * 2
+
+
 def compute_plan(
     src_width: int,
     src_height: int,
@@ -101,11 +117,13 @@ def compute_plan(
     plan.validate()
 
     # Escala para CUBRIR el destino (el exceso se recorta).
-    scale = max(plan.dst_width / plan.src_width, plan.dst_height / plan.src_height)
+    # (El destino es el marco, no el vídeo entero, en el modo framed.)
+    box_height = _even(plan.dst_height * FRAME_HEIGHT_RATIO) if mode == "framed" else plan.dst_height
+    scale = max(plan.dst_width / plan.src_width, box_height / plan.src_height)
     plan.scale_width = int(round(plan.src_width * scale))
     plan.scale_height = int(round(plan.src_height * scale))
     slack_x = max(0, plan.scale_width - plan.dst_width)
-    slack_y = max(0, plan.scale_height - plan.dst_height)
+    slack_y = max(0, plan.scale_height - box_height)
 
     def crop_x_for(center: float | None) -> int:
         if center is None:
@@ -118,7 +136,7 @@ def compute_plan(
     y = (slack_y / 2) + (slack_y / 2) * (plan.y_offset / 100.0)
     y = min(max(0.0, y), slack_y)
 
-    if mode == "smart":
+    if mode in TRACKED_MODES:
         plan.crop_track = [(float(start), crop_x_for(center)) for start, center in track or []]
         plan.crop_x = plan.crop_track[0][1] if plan.crop_track else crop_x_for(smart_center)
     elif mode == "blur":  # sin recorte real
@@ -127,7 +145,7 @@ def compute_plan(
         plan.crop_x = crop_x_for(None)
     plan.crop_y = int(round(y))
     plan.crop_width = plan.dst_width
-    plan.crop_height = plan.dst_height
+    plan.crop_height = box_height
     return plan
 
 
@@ -157,7 +175,10 @@ def _finishing_filters(
     if color:
         filters.append(color)
     if subtitles_path:
-        filters.append(f"ass='{_escape_filter_path(subtitles_path)}'")
+        filters.append(
+            f"ass='{_escape_filter_path(subtitles_path)}'"
+            f":fontsdir='{_escape_filter_path(str(FONTS_DIR))}'"
+        )
     return ",".join([*filters, *(extra_filters or [])])
 
 
@@ -174,6 +195,12 @@ def video_filter_chain(
         f"scale={plan.scale_width}:{plan.scale_height},"
         f"crop={plan.crop_width}:{plan.crop_height}:{_crop_x_expression(plan)}:{plan.crop_y},"
     )
+    if plan.mode == "framed":
+        top = _even(plan.dst_height * FRAME_TOP_RATIO)
+        # Antes del pad: el realce y el color no deben tocar las barras.
+        chain += f"{color}," if color else ""
+        chain += f"pad={plan.dst_width}:{plan.dst_height}:0:{top}:black,"
+        color = None
     return chain + _finishing_filters(subtitles_path, color, extra_filters)
 
 

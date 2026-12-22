@@ -236,6 +236,7 @@ class ShortUpdateRequest(BaseModel):
     cues: list[CueInput] | None = Field(default=None, max_length=400)
     hook_text: str | None = Field(default=None, max_length=120)
     hook_seconds: float | None = Field(default=None, ge=1, le=10)
+    hook_always: bool | None = None  # visible durante todo el clip
     speed: float | None = Field(default=None, ge=0.5, le=2)
     volume: float | None = Field(default=None, ge=0, le=2)
     normalize_audio: bool | None = None
@@ -247,7 +248,7 @@ class ShortUpdateRequest(BaseModel):
     subtitle_enabled: bool | None = None
     subtitle_burned_in: bool | None = None
     subtitle_style: dict[str, Any] | None = None
-    reframe_mode: Literal["center", "smart", "blur", "manual"] | None = None
+    reframe_mode: Literal["center", "smart", "blur", "manual", "framed"] | None = None
     x_offset: float | None = Field(default=None, ge=-100, le=100)
     y_offset: float | None = Field(default=None, ge=-100, le=100)
     target_seconds: float | None = Field(default=None, ge=10, le=180)

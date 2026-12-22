@@ -71,6 +71,7 @@ class WhisperASR:
                 vad_filter=True,
                 vad_parameters={"min_silence_duration_ms": 500},
                 condition_on_previous_text=False,
+                word_timestamps=True,  # subtítulos palabra a palabra
             )
             detected_language = getattr(info, "language", None)
             language_probability = getattr(info, "language_probability", None)
@@ -80,6 +81,10 @@ class WhisperASR:
                         "start": round(float(segment.start), 3),
                         "end": round(float(segment.end), 3),
                         "text": segment.text.strip(),
+                        "words": [
+                            [round(float(word.start), 3), round(float(word.end), 3), word.word.strip()]
+                            for word in segment.words or []
+                        ],
                         "avg_logprob": round(float(segment.avg_logprob), 4),
                         "no_speech_prob": round(float(segment.no_speech_prob), 4),
                         "is_low_confidence": (

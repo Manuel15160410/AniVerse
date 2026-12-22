@@ -513,6 +513,7 @@ def run_analysis_pipeline(ctx: JobContext) -> None:
                     start_seconds=segment["start"],
                     end_seconds=segment["end"],
                     text=segment["text"],
+                    words_json=segment.get("words") or None,
                     language=transcript.get("language"),
                     language_probability=transcript.get("language_probability"),
                     avg_logprob=segment.get("avg_logprob"),

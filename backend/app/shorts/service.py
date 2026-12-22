@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 import shutil
 import time
+from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -59,6 +60,7 @@ from app.shorts.reframe import (
     EXPORT_WIDTH,
     PREVIEW_HEIGHT,
     PREVIEW_WIDTH,
+    TRACKED_MODES,
     compute_plan,
 )
 from app.shorts.editing import (
@@ -429,7 +431,7 @@ def _run_build_shorts_sync(ctx: JobContext) -> list[str]:
                     min_seconds=min_seconds,
                     max_seconds=max_seconds,
                     fps=None,
-                    options_json={"order": order, "use_llm": use_llm},
+                    options_json={"order": order, "use_llm": use_llm, "edit": {"color": "vivid"}},
                 )
             )
             _persist_subtitles(
@@ -441,7 +443,7 @@ def _run_build_shorts_sync(ctx: JobContext) -> list[str]:
                 clip_end=draft.end,
                 language=language,
                 language_probability=language_probability,
-                style=SubtitleStyle(),
+                style=SubtitleStyle.for_shorts(),
             )
             _persist_reframe(
                 db=db,
@@ -549,22 +551,7 @@ def _persist_subtitles(
         # Activados aunque falte transcripción: se aplican si se escriben a mano.
         enabled=True,
         burned_in=True,
-        style_json={
-            "font_name": style.font_name,
-            "font_size": style.font_size,
-            "bold": style.bold,
-            "primary_colour": style.primary_colour,
-            "outline_colour": style.outline_colour,
-            "back_colour": style.back_colour,
-            "outline": style.outline,
-            "shadow": style.shadow,
-            "border_style": style.border_style,
-            "alignment": style.alignment,
-            "margin_v": style.margin_v,
-            "margin_h": style.margin_h,
-            "max_chars_per_line": style.max_chars_per_line,
-            "max_lines": style.max_lines,
-        },
+        style_json=asdict(style),
     )
     store_cues(record, cues, edited=False)
     write_subtitle_files(record, directory)
@@ -585,7 +572,7 @@ def _persist_reframe(
     src_w = episode_width or 640
     src_h = episode_height or 360
     # El seguimiento por planos se calcula al renderizar o previsualizar.
-    mode = "smart"
+    mode = "framed"
     plan = compute_plan(src_w, src_h, mode=mode)
     record = ShortReframe(
         id=new_uuid(),
@@ -622,7 +609,23 @@ def _load_candidate_bundle(ctx: JobContext, candidate_id: str) -> dict:
         subtitle = db.scalar(select(ShortSubtitle).where(ShortSubtitle.candidate_id == candidate_id))
         reframe = db.scalar(select(ShortReframe).where(ShortReframe.candidate_id == candidate_id))
         shorts_config = default_shorts_config(db)
+        segments = db.scalars(
+            select(TranscriptSegment)
+            .where(
+                TranscriptSegment.session_id == candidate.session_id,
+                TranscriptSegment.end_seconds > candidate.start_seconds,
+                TranscriptSegment.start_seconds < candidate.end_seconds,
+            )
+            .order_by(TranscriptSegment.start_seconds.asc())
+        ).all()
+        offset = candidate.start_seconds
+        timed_words = [
+            (start - offset, end - offset, word)
+            for segment in segments
+            for start, end, word in segment.words_json or []
+        ]
         return {
+            "timed_words": timed_words,
             "enable_nvenc": bool((shorts_config.settings_json or {}).get("enable_nvenc")),
             "candidate": candidate,
             "episode": episode,
@@ -690,7 +693,14 @@ def _build_render_request(
     music_path = Path(edit["music_path"]) if edit["music_path"] else None
     if music_path is not None and not music_path.is_file():
         raise AppError(409, "music_missing", f"No se encuentra la música: {music_path.name}. Elige otra o quítala.")
-    subtitles_path = write_burn_file(subtitle, edit, directory)
+    subtitles_path = write_burn_file(
+        subtitle,
+        edit,
+        directory,
+        framed=reframe.mode == "framed",
+        clip_seconds=candidate.duration_seconds,
+        timed_words=bundle["timed_words"],
+    )
     fps = config.fps if config else None
     request = RenderRequest(
         source_path=Path(episode.original_path),
@@ -783,7 +793,7 @@ def _run_render_sync(ctx: JobContext, kind: str) -> None:
 
     try:
         track = None
-        if bundle["reframe"].mode == "smart":
+        if bundle["reframe"].mode in TRACKED_MODES:
             ctx.report(1, "Localizando la acción en cada plano…")
             track = ensure_track(ctx.session_factory, settings, candidate_id, bundle, ctx.check_cancel)
         request, plan = _build_render_request(settings, bundle, kind=kind, track=track)
