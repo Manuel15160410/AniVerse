@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>AniVerse Shorts</title>
+<style>
+:root { --bg:#0b0f1a; --card:#141b2d; --line:#24304a; --text:#e8edf7; --dim:#97a3bb; --blue:#3b82f6; --violet:#8b5cf6; --bad:#f87171; }
+* { box-sizing:border-box; }
+body { margin:0; background:var(--bg); color:var(--text); font:16px/1.4 system-ui,sans-serif; padding:env(safe-area-inset-top) 0 calc(24px + env(safe-area-inset-bottom)); }
+header { position:sticky; top:0; z-index:2; background:var(--bg); border-bottom:1px solid var(--line); padding:12px 16px 0; }
+h1 { font-size:19px; margin:0 0 10px; display:flex; align-items:center; gap:8px; }
+h1 span { flex:1; }
+nav { display:flex; gap:4px; }
+nav button { flex:1; min-height:44px; background:none; border:0; border-bottom:3px solid transparent; color:var(--dim); font:inherit; font-weight:600; }
+nav button[aria-selected=true] { color:var(--text); border-color:var(--blue); }
+main { padding:16px; max-width:720px; margin:0 auto; }
+.card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:12px; margin-bottom:12px; }
+.row { display:flex; gap:12px; }
+.thumb { width:84px; aspect-ratio:9/16; object-fit:cover; border-radius:8px; background:#000; flex:none; }
+.wide { width:128px; aspect-ratio:16/9; }
+.grow { flex:1; min-width:0; }
+.title { font-weight:650; overflow-wrap:anywhere; }
+.dim { color:var(--dim); font-size:14px; margin:4px 0; overflow-wrap:anywhere; }
+.actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; }
+button.b, a.b { min-height:44px; padding:0 14px; border-radius:10px; border:1px solid var(--line); background:#1b2540; color:var(--text); font:inherit; font-weight:600; display:inline-flex; align-items:center; text-decoration:none; }
+button.p, a.p { background:linear-gradient(135deg,var(--blue),var(--violet)); border:0; color:#fff; }
+button:disabled { opacity:.5; }
+video { width:100%; max-height:70vh; background:#000; border-radius:10px; margin-top:10px; }
+progress { width:100%; height:8px; accent-color:var(--blue); }
+.error { color:var(--bad); }
+input { width:100%; min-height:48px; border-radius:10px; border:1px solid var(--line); background:#0f1626; color:var(--text); font:inherit; padding:0 12px; margin:8px 0 12px; text-transform:uppercase; }
+#toast { position:fixed; left:16px; right:16px; bottom:calc(16px + env(safe-area-inset-bottom)); background:#22304f; border-radius:10px; padding:12px 14px; opacity:0; transition:opacity .2s; pointer-events:none; text-align:center; }
+#toast.on { opacity:1; }
+</style>
+</head>
+<body>
+<header>
+  <h1><span>AniVerse Shorts</span><button class="b" id="leave">Desconectar</button></h1>
+  <nav role="tablist">
+    <button role="tab" data-tab="shorts">Shorts</button>
+    <button role="tab" data-tab="episodes">Episodios</button>
+    <button role="tab" data-tab="tasks">Tareas</button>
+  </nav>
+</header>
+<main id="main" aria-live="polite"></main>
+<div id="toast" role="status"></div>
+<script>
+"use strict";
+const app = window.AniVerseApp || null;            // puente de la app Android
+const main = document.getElementById("main");
+const KEY = "aniverse.code";
+let code = decodeURIComponent(location.hash.slice(1));
+try {
+  if (code) localStorage.setItem(KEY, code); else code = localStorage.getItem(KEY) || "";
+} catch { /* sin almacenamiento: el código vive en esta visita */ }
+if (location.hash) history.replaceState(null, "", location.pathname);
+
+let tab = "shorts", timer = 0, playing = null, drawn = "";
+
+function el(tag, props, ...children) {
+  const node = Object.assign(document.createElement(tag), props || {});
+  node.append(...children.filter((child) => child !== null && child !== undefined));
+  return node;
+}
+function toast(text) {
+  const box = document.getElementById("toast");
+  box.textContent = text; box.classList.add("on");
+  clearTimeout(toast.t); toast.t = setTimeout(() => box.classList.remove("on"), 3000);
+}
+async function api(path, options = {}) {
+  const response = await fetch("/api" + path, {
+    ...options,
+    headers: { Authorization: "Bearer " + code, "Content-Type": "application/json" },
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw Object.assign(new Error(data.error?.message || "Error " + response.status), { status: response.status });
+  return data;
+}
+const media = (path, extra = "") => `/api${path}?token=${encodeURIComponent(code)}${extra}`;
+const clock = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+
+function askCode(message) {
+  clearTimeout(timer); drawn = "";
+  const input = el("input", { autocomplete: "off", autocapitalize: "characters", placeholder: "ABCDE-12345" });
+  input.setAttribute("aria-label", "Código de conexión");
+  const form = el("form", { className: "card" },
+    el("div", { className: "title", textContent: "Código de conexión" }),
+    el("p", { className: message ? "error" : "dim", textContent: message || "Está en el PC: AniVerse → Ajustes → Acceso desde el móvil." }),
+    input, el("button", { className: "b p", textContent: "Conectar" }));
+  form.onsubmit = (event) => {
+    event.preventDefault(); code = input.value.trim();
+    try { localStorage.setItem(KEY, code); } catch { /* ver arriba */ }
+    app?.saveCode?.(code); show(tab);
+  };
+  main.replaceChildren(form);
+}
+
+function shortCard(item, episodes) {
+  const file = item.title.replace(/[^\p{L}\p{N} _-]+/gu, "").trim().slice(0, 70) || "short";
+  const url = media(`/shorts/${item.id}/video`, "&kind=export&download=true");
+  const actions = el("div", { className: "actions" });
+  const card = el("article", { className: "card" },
+    el("div", { className: "row" },
+      item.thumbnail_url ? el("img", { className: "thumb", alt: "", loading: "lazy", src: media(`/shorts/${item.id}/thumbnail`, "&v=" + item.export_version) }) : null,
+      el("div", { className: "grow" },
+        el("div", { className: "title", textContent: item.title }),
+        el("div", { className: "dim", textContent: `${episodes.get(item.episode_id) || "Episodio"} · ${clock(item.duration_seconds)} · ${Math.round(item.score)} puntos` }),
+        item.export_outdated ? el("div", { className: "dim", textContent: "Hay cambios sin exportar." }) : null)),
+    actions);
+  if (item.has_export_video) {
+    actions.append(el("button", { className: "b p", textContent: "Ver", onclick: () => {
+      if (playing === item.id) { playing = null; card.querySelector("video")?.remove(); return; }
+      document.querySelectorAll("video").forEach((video) => video.remove());
+      playing = item.id;
+      const video = el("video", { controls: true, playsInline: true, autoplay: true, src: media(`/shorts/${item.id}/video`, "&kind=export&v=" + item.export_version) });
+      card.append(video);
+    } }));
+    if (app) {
+      actions.append(
+        el("button", { className: "b", textContent: "Compartir", onclick: () => { app.share(location.origin + url, file + ".mp4"); toast("Preparando el vídeo…"); } }),
+        el("button", { className: "b", textContent: "Guardar", onclick: () => { app.save(location.origin + url, file + ".mp4"); toast("Se guardará en Descargas"); } }));
+    } else {
+      actions.append(el("a", { className: "b", href: url, download: file + ".mp4", textContent: "Descargar" }));
+    }
+    actions.append(el("button", { className: "b", textContent: "Copiar título", onclick: async () => {
+      try {
+        const detail = await api("/shorts/" + item.id);
+        copy([detail.publish?.title, detail.publish?.description].filter(Boolean).join("\n\n") || item.title);
+      } catch (error) { toast(error.message); }
+    } }));
+  }
+  if (!item.has_export_video || item.export_outdated) {
+    actions.append(el("button", { className: "b", textContent: "Exportar", onclick: (event) => run(event.target, `/shorts/${item.id}/export`) }));
+  }
+  return card;
+}
+function copy(text) {
+  if (app) { app.copy(text); toast("Copiado"); return; }
+  const area = el("textarea", { value: text }); document.body.append(area); area.select();
+  const done = document.execCommand("copy"); area.remove(); toast(done ? "Copiado" : "No se pudo copiar");
+}
+async function run(button, path) {
+  button.disabled = true;
+  try { await api(path, { method: "POST", body: "{}" }); toast("En marcha: míralo en Tareas"); show("tasks"); }
+  catch (error) { button.disabled = false; toast(error.message); }
+}
+
+const views = {
+  async shorts() {
+    const [list, episodes] = await Promise.all([api("/shorts?order=recent&limit=100"), api("/episodes?limit=200")]);
+    const names = new Map(episodes.items.map((episode) => [episode.id, episode.title]));
+    return { data: [list.items, episodes.items], build: () => list.items.map((item) => shortCard(item, names)),
+      empty: "Aún no hay Shorts. Créalos desde Episodios." };
+  },
+  async episodes() {
+    const { items } = await api("/episodes?limit=200");
+    return { data: items, empty: "Importa primero un episodio en el PC.", build: () => items.map((item) => el("article", { className: "card" },
+      el("div", { className: "row" },
+        el("img", { className: "thumb wide", alt: "", loading: "lazy", src: media(`/episodes/${item.id}/thumbnail`) }),
+        el("div", { className: "grow" },
+          el("div", { className: "title", textContent: item.title }),
+          el("div", { className: "dim", textContent: item.duration_seconds ? clock(item.duration_seconds) : item.status }))),
+      el("div", { className: "actions" }, el("button", { className: "b p", disabled: item.status === "error", textContent: "Crear 3 Shorts",
+        onclick: (event) => run(event.target, `/episodes/${item.id}/auto-shorts`) })))) };
+  },
+  async tasks() {
+    const { items } = await api("/tasks?limit=20");
+    const names = { queued: "En cola", running: "En marcha", completed: "Terminada", failed: "Falló", canceled: "Cancelada" };
+    return { data: items, empty: "No hay tareas.", build: () => items.map((item) => el("article", { className: "card" },
+      el("div", { className: "title", textContent: names[item.status] || item.status }),
+      el("div", { className: "dim", textContent: new Date(item.created_at + (/Z|[+-]\d\d:\d\d$/.test(item.created_at) ? "" : "Z")).toLocaleString() }),
+      el("div", { className: item.status === "failed" ? "error" : "dim", textContent: (item.status === "failed" && item.error) || item.message || "" }),
+      item.status === "running" ? el("progress", { max: 100, value: item.progress }) : null,
+      ["running", "queued"].includes(item.status) ? el("div", { className: "actions" }, el("button", { className: "b", textContent: "Cancelar",
+        onclick: async (event) => { event.target.disabled = true; try { await api(`/tasks/${item.id}/cancel`, { method: "POST" }); } catch (error) { toast(error.message); } } })) : null)) };
+  },
+};
+
+async function show(name) {
+  if (name !== tab) { drawn = ""; playing = null; }
+  tab = name; clearTimeout(timer);
+  document.querySelectorAll("nav button").forEach((button) => button.setAttribute("aria-selected", button.dataset.tab === tab));
+  if (!code) return askCode();
+  try {
+    const view = await views[name]();
+    if (tab !== name) return;
+    const state = name + JSON.stringify(view.data);
+    if (state !== drawn && !playing) {
+      drawn = state;
+      const nodes = view.build();
+      main.replaceChildren(...(nodes.length ? nodes : [el("p", { className: "dim", textContent: view.empty })]));
+    }
+  } catch (error) {
+    if (tab !== name) return;
+    if (error.status === 401) return askCode(error.message);
+    drawn = ""; playing = null;
+    main.replaceChildren(el("p", { className: "error", textContent: error.status ? error.message : "No hay conexión con el PC. ¿Está AniVerse abierto y en la misma Wi‑Fi?" }));
+  }
+  timer = setTimeout(() => show(tab), tab === "tasks" ? 2000 : 8000);
+}
+document.querySelectorAll("nav button").forEach((button) => { button.onclick = () => { playing = null; show(button.dataset.tab); }; });
+document.getElementById("leave").onclick = () => {
+  try { localStorage.removeItem(KEY); } catch { /* nada que borrar */ }
+  code = ""; if (app) app.disconnect(); else askCode();
+};
+addEventListener("hashchange", () => { if (location.hash) location.reload(); });  // otro QR
+show("shorts");
+</script>
+</body>
+</html>

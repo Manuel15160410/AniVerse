@@ -1,7 +1,6 @@
-allowBuilds:
-  electron: set this to true or false
-# pnpm 12: configuración del proyecto (antes en el campo "pnpm" de package.json).
-# Autoriza ÚNICAMENTE el script postinstall oficial de Electron (descarga del
-# binario de la plataforma). Ninguna otra dependencia ejecuta scripts.
+# Autoriza ÚNICAMENTE los scripts oficiales que descargan binarios de plataforma.
+# pnpm 10 lee onlyBuiltDependencies; pnpm 11 y posteriores, allowBuilds.
 onlyBuiltDependencies:
   - electron
+allowBuilds:
+  electron: true
