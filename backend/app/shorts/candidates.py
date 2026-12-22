@@ -29,13 +29,13 @@ SIGNAL_LABELS_ES = {
 }
 
 DEFAULT_CANDIDATE_WEIGHTS: dict[str, float] = {
-    "scene_quality": 0.24,
-    "narrative_continuity": 0.16,
-    "motion_intensity": 0.14,
-    "audio_energy": 0.10,
-    "dialog_relevance": 0.12,
-    "start_quality": 0.06,
-    "end_quality": 0.06,
+    "scene_quality": 0.26,
+    "narrative_continuity": 0.08,
+    "motion_intensity": 0.12,
+    "audio_energy": 0.08,
+    "dialog_relevance": 0.20,
+    "start_quality": 0.07,
+    "end_quality": 0.07,
     "duration_fit": 0.12,
 }
 
@@ -52,7 +52,7 @@ DEFAULT_MIN_SECONDS = 15
 DEFAULT_MAX_SECONDS = 90
 
 #: Solape máximo (fracción del candidato) respecto a uno mejor ya aceptado.
-MAX_OVERLAP_FRACTION = 0.60
+MAX_OVERLAP_FRACTION = 0.20
 
 
 @dataclass
@@ -160,17 +160,17 @@ def build_windows_for_moment(
 ) -> list[list[SceneLite]]:
     """Ventanas candidatas de escenas dentro de un momento.
 
-    - Momento dentro de [min, max] → ventana completa.
-    - Momento > target → ventana deslizante que maximiza la puntuación media
-      de escena acercándose al objetivo (sin descartar la ventana completa si
-      cabe en max: más contexto puede ser preferible).
+    - Momento que no pasa del objetivo (+10 %) → ventana completa.
+    - Momento más largo → el tramo de 75-110 % del objetivo con mejor
+      puntuación media de escena.
     """
     scenes = moment.scenes
     duration = moment.duration
     windows: list[list[SceneLite]] = []
-    if duration <= max_seconds:
+    upper = min(max_seconds, target_seconds * 1.1)
+    if duration <= upper:
         windows.append(list(scenes))
-    if duration > target_seconds + 1e-6:
+    else:
         best: list[SceneLite] | None = None
         best_key: tuple[float, float] | None = None
         for start_index in range(len(scenes)):
@@ -179,7 +179,9 @@ def build_windows_for_moment(
                 accumulated.append(scenes[end_index])
                 total = accumulated[-1].end - accumulated[0].start
                 if total >= min_seconds:
-                    deviation = abs(total - target_seconds)
+                    # Cerca del objetivo manda la calidad; fuera, la duración.
+                    near = target_seconds * 0.75 <= total <= upper
+                    deviation = 0.0 if near else abs(total - target_seconds)
                     key = (deviation, -_window_scores(accumulated))
                     if best_key is None or key < best_key:
                         best_key = key
@@ -191,6 +193,79 @@ def build_windows_for_moment(
     return windows
 
 
+def sliding_windows(
+    scenes: list[SceneLite],
+    phrases: list[tuple[float, float]],
+    *,
+    target_seconds: float,
+    min_seconds: float,
+    max_seconds: float,
+    limit: int = 40,
+) -> list[list[SceneLite]]:
+    """Mejores tramos de duración cercana al objetivo en todo el episodio.
+
+    Un combate o una conversación encadena planos muy distintos entre sí, así
+    que agrupar por parecido deja trozos de pocos segundos. Aquí se prueban
+    todos los tramos continuos y se premia: calidad de las escenas, diálogo, y
+    que empiecen y acaben en un cambio de situación sin partir una frase.
+    """
+    low = max(min_seconds, target_seconds * 0.85)
+    high = min(max_seconds, target_seconds * 1.1)
+    ordered = sorted(scenes, key=lambda scene: scene.start)
+    count = len(ordered)
+    if high < low or not count:
+        return []
+
+    def cuts_speech(boundary: float, before: float, after: float) -> bool:
+        """¿Parte una frase, o se queda pegado a la réplica anterior/siguiente?"""
+        return any(start - after < boundary < end + before for start, end in phrases)
+
+    # Limpieza de cada frontera: 1 = cambio claro de situación y nadie hablando.
+    breaks = [1.0]
+    for left, right in zip(ordered, ordered[1:]):
+        gap = right.start - left.end > 0.6
+        breaks.append(1.0 if gap else 1.0 - compute_join(left, right, []).score)
+    breaks.append(1.0)
+    bad_start = [cuts_speech(scene.start, 0.6, -0.1) for scene in ordered]
+    bad_end = [cuts_speech(scene.end, -0.1, 2.0) for scene in ordered]
+    quality = percentile_ranks([scene.combined_score for scene in ordered])
+
+    ranked: list[tuple[float, int, int]] = []
+    for first in range(count):
+        weighted = 0.0
+        for last in range(first, count):
+            if last > first and ordered[last].start - ordered[last - 1].end > 0.6:
+                break  # opening, cortinilla o hueco: no es metraje continuo
+            weighted += quality[last] * ordered[last].duration
+            start, end = ordered[first].start, ordered[last].end
+            duration = end - start
+            if duration > high:
+                break
+            if duration < low:
+                continue
+            spoken = sum(max(0.0, min(end, b) - max(start, a)) for a, b in phrases)
+            score = (
+                0.5 * weighted / duration
+                + 0.3 * min(1.0, spoken / (duration * 0.4))
+                + 0.1 * (breaks[first] + breaks[last + 1])
+                - 0.25 * (bad_start[first] + bad_end[last])
+            )
+            ranked.append((score, first, last))
+
+    ranked.sort(reverse=True)
+    chosen: list[tuple[int, int]] = []
+    for _, first, last in ranked:
+        start, end = ordered[first].start, ordered[last].end
+        if any(
+            _overlap_fraction(start, end, ordered[a].start, ordered[b].end) > 0.1 for a, b in chosen
+        ):
+            continue
+        chosen.append((first, last))
+        if len(chosen) >= limit:
+            break
+    return [ordered[first : last + 1] for first, last in chosen]
+
+
 def draft_candidates_from_moments(
     moments: list[Moment],
     *,
@@ -200,12 +275,16 @@ def draft_candidates_from_moments(
     motion_timestamps: list[float] | None = None,
     motion_values: list[float] | None = None,
     voice_segments: list[tuple[float, float]] | None = None,
+    extra_windows: list[list[SceneLite]] | None = None,
 ) -> list[CandidateDraft]:
     """Genera candidatos (sin puntuar) a partir de los momentos."""
     motion_timestamps = motion_timestamps or []
     motion_values = motion_values or []
     voice_segments = voice_segments or []
     drafts: list[CandidateDraft] = []
+    if extra_windows:
+        # Hay tramos con buena duración: los momentos sueltos y breves sobran.
+        moments = [Moment(scenes=window) for window in extra_windows]
     for moment in moments:
         for window in build_windows_for_moment(
             moment, target_seconds=target_seconds, min_seconds=min_seconds, max_seconds=max_seconds
@@ -224,7 +303,7 @@ def draft_candidates_from_moments(
             if cut_end.seconds - cut_start.seconds < min_seconds:
                 cut_start = CutPoint("start", round(window[0].start, 3), round(window[0].start, 3), 0.5, "Frontera original (el ajuste dejaba el clip demasiado corto).")
                 cut_end = CutPoint("end", round(window[-1].end, 3), round(window[-1].end, 3), 0.5, "Frontera original (el ajuste dejaba el clip demasiado corto).")
-            continuity = moment.mean_join if len(window) == len(moment.scenes) else _window_continuity(window)
+            continuity = moment.mean_join if moment.joins and len(window) == len(moment.scenes) else _window_continuity(window)
             drafts.append(
                 CandidateDraft(
                     scenes=window,

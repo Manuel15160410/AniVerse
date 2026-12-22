@@ -61,9 +61,9 @@ logger = logging.getLogger(__name__)
 
 JOB_TYPE = "analyze_episode"
 
-#: Sube cuando cambia el significado de las señales. La 2 corrige la entrada de
+#: Sube cuando cambia el significado de las señales. La 3 corrige la entrada de
 #: WD14, SigLIP y Silero: los análisis anteriores no reconocían nada.
-ANALYSIS_VERSION = 2
+ANALYSIS_VERSION = 3
 
 
 def is_current_analysis(session: AnalysisSession) -> bool:
@@ -508,7 +508,7 @@ def run_analysis_pipeline(ctx: JobContext) -> None:
                     "whisper_inferencia",
                     lambda: asr.transcribe(video_path, language=language, progress_callback=asr_progress),
                 )
-                release_model(asr.model)
+                release_model(asr.pipeline, asr.model)
         else:
             warnings.append("faster-whisper-medium no descargado: sin transcripción.")
 

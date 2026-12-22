@@ -1,10 +1,10 @@
 """Transcripción local con faster-whisper (MIT, CTranslate2 CPU int8).
 
 Configuración probada y documentada para reducir alucinaciones:
-- ``vad_filter=True``: no se transcriben silencios (nada inventado en música
-  instrumental extensa como OP/ED; los cortes de música quedan fuera).
-- ``condition_on_previous_text=False``: evita la deriva entre segmentos.
-- ``beam_size=1`` + ``temperature=0.0``: greedy, más rápido y estable.
+- Por lotes de VOZ (Silero): solo se transcriben tramos hablados. Recorrer el
+  audio completo hacía que la música provocara bucles («no, no, no…» durante un
+  minuto) y que se perdieran frases enteras.
+- ``no_repeat_ngram_size`` y sin contexto previo: evita repeticiones y deriva.
 - Confianza conservada por segmento (avg_logprob, no_speech_prob) y marcado
   de baja confianza (avg_logprob < -1.0 o no_speech_prob > 0.6) — revisable,
   no eliminado.
@@ -22,6 +22,33 @@ _LOW_CONF_LOGPROB = -1.0
 _LOW_CONF_NOSPEECH = 0.6
 
 
+def split_phrases(words: list[list], *, max_word: float = 1.2, pause: float = 0.8) -> list[list[list]]:
+    """Separa el segmento en frases según la puntuación y las pausas reales.
+
+    Whisper estira hasta varios segundos la palabra contigua a un silencio: la
+    primera de una frase suena al final de su intervalo y las demás al inicio.
+    """
+    fixed: list[list] = []
+    for index, (start, end, word) in enumerate(words):
+        if end - start > max_word:
+            if index == 0 or start - fixed[-1][1] > pause:
+                start = round(end - 0.6, 3)
+            else:
+                end = round(start + 0.6, 3)
+        fixed.append([start, end, word])
+    phrases: list[list[list]] = []
+    for word in fixed:
+        if (
+            phrases
+            and word[0] - phrases[-1][-1][1] <= pause
+            and not phrases[-1][-1][2].endswith((".", "!", "?", "…"))
+        ):
+            phrases[-1].append(word)
+        else:
+            phrases.append([word])
+    return phrases
+
+
 class WhisperASR:
     """Wrapper de faster-whisper con modelo local (sin descargas en runtime)."""
 
@@ -33,7 +60,7 @@ class WhisperASR:
         compute_type: str = "int8",
         cpu_threads: int = 8,
     ) -> None:
-        from faster_whisper import WhisperModel
+        from faster_whisper import BatchedInferencePipeline, WhisperModel
 
         if not model_dir.is_dir():
             raise FileNotFoundError(f"Modelo Whisper no encontrado: {model_dir}")
@@ -45,6 +72,7 @@ class WhisperASR:
             num_workers=1,
             local_files_only=True,
         )
+        self.pipeline = BatchedInferencePipeline(self.model)
         self.device = device
         logger.info("faster-whisper cargado [%s/%s] desde %s", device, compute_type, model_dir)
 
@@ -63,37 +91,53 @@ class WhisperASR:
         language_probability = None
         collected: list[dict] = []
         try:
-            segments, info = self.model.transcribe(
+            segments, info = self.pipeline.transcribe(
                 str(audio_path),
                 language=None if (language is None or language == "auto") else language,
-                beam_size=1,
-                temperature=0.0,
-                vad_filter=True,
-                vad_parameters={"min_silence_duration_ms": 500},
+                batch_size=4,
+                beam_size=5,
+                no_repeat_ngram_size=4,
+                vad_parameters={"min_silence_duration_ms": 400, "max_speech_duration_s": 20},
                 condition_on_previous_text=False,
                 word_timestamps=True,  # subtítulos palabra a palabra
             )
             detected_language = getattr(info, "language", None)
             language_probability = getattr(info, "language_probability", None)
             for segment in segments:
-                collected.append(
-                    {
-                        "start": round(float(segment.start), 3),
-                        "end": round(float(segment.end), 3),
-                        "text": segment.text.strip(),
-                        "words": [
-                            [round(float(word.start), 3), round(float(word.end), 3), word.word.strip()]
-                            for word in segment.words or []
-                        ],
-                        "avg_logprob": round(float(segment.avg_logprob), 4),
-                        "no_speech_prob": round(float(segment.no_speech_prob), 4),
-                        "is_low_confidence": (
-                            float(segment.avg_logprob) < _LOW_CONF_LOGPROB
-                            or float(segment.no_speech_prob) > _LOW_CONF_NOSPEECH
-                        ),
-                    }
-                )
-                if progress_callback and len(collected) % 10 == 0:
+                words = [
+                    [round(float(word.start), 3), round(float(word.end), 3), word.word.strip()]
+                    for word in segment.words or []
+                    if word.word.strip()
+                ]
+                confidence = {
+                    "avg_logprob": round(float(segment.avg_logprob), 4),
+                    "no_speech_prob": round(float(segment.no_speech_prob), 4),
+                    "is_low_confidence": (
+                        float(segment.avg_logprob) < _LOW_CONF_LOGPROB
+                        or float(segment.no_speech_prob) > _LOW_CONF_NOSPEECH
+                    ),
+                }
+                if not words:
+                    collected.append(
+                        {
+                            "start": round(float(segment.start), 3),
+                            "end": round(float(segment.end), 3),
+                            "text": segment.text.strip(),
+                            "words": [],
+                            **confidence,
+                        }
+                    )
+                for phrase in split_phrases(words):
+                    collected.append(
+                        {
+                            "start": phrase[0][0],
+                            "end": phrase[-1][1],
+                            "text": " ".join(word for _, _, word in phrase),
+                            "words": phrase,
+                            **confidence,
+                        }
+                    )
+                if progress_callback:
                     progress_callback(int(segment.end), None)
         except Exception:
             logger.exception("Fallo de transcripción en %s", audio_path)

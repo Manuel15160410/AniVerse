@@ -599,3 +599,70 @@ def test_auto_reanalyzes_outdated_sessions():
 
     assert not is_current_analysis(AnalysisSession(model_versions_json={"wd14-vit-v3": "onnx"}))
     assert is_current_analysis(AnalysisSession(model_versions_json={"pipeline": ANALYSIS_VERSION}))
+
+
+def test_transcript_phrases_follow_pauses_and_punctuation():
+    from app.analysis.asr import split_phrases
+
+    words = [
+        [0.0, 12.0, "¿Quién"], [12.0, 12.4, "eres?"], [12.5, 12.9, "Ese"], [12.9, 19.0, "canalla"],
+        [30.0, 30.4, "Kakaroto"],
+    ]
+    assert split_phrases(words) == [
+        [[11.4, 12.0, "¿Quién"], [12.0, 12.4, "eres?"]],
+        [[12.5, 12.9, "Ese"], [12.9, 13.5, "canalla"]],
+        [[30.0, 30.4, "Kakaroto"]],
+    ]
+
+
+def test_title_quotes_dialogue_when_characters_are_uncertain():
+    from app.shorts.editing import narrative_title, quote_title
+
+    summary = {"scene_count": 25, "characters": [["vegeta", 6]], "categories": [["fight", 13]]}
+    assert narrative_title(summary) is None
+    transcript = [
+        {"start_seconds": 1, "end_seconds": 3, "text": "Ese canalla de Kakaroto."},
+        {"start_seconds": 4, "end_seconds": 6, "text": "¡Te haré volar en pedazos!"},
+        {"start_seconds": 90, "end_seconds": 92, "text": "¡Esto queda fuera del clip, no vale!"},
+    ]
+    assert quote_title(transcript, 0, 60) == "«¡Te haré volar en pedazos!»"
+
+
+def test_sliding_windows_cover_a_whole_scene_without_cutting_dialogue():
+    """Planos muy distintos entre sí: el tramo bueno debe salir entero."""
+    from app.shorts.candidates import sliding_windows
+    from tests.test_shorts_units import _scene
+
+    scenes = [
+        _scene(i, i * 4.0, i * 4.0 + 4, score=90 if 20 <= i < 35 else 30, categories=[f"c{i}"], motion=(i % 5) / 5)
+        for i in range(60)
+    ]
+    phrases = [(82.0 + 6 * n, 85.0 + 6 * n) for n in range(9)]
+    windows = sliding_windows(scenes, phrases, target_seconds=60, min_seconds=15, max_seconds=90)
+    best = windows[0]
+    start, end = best[0].start, best[-1].end
+    assert 51 <= end - start <= 66
+    assert 72 <= start <= 84 and 128 <= end <= 144
+    assert not any(a + 0.1 < edge < b - 0.1 for edge in (start, end) for a, b in phrases)
+    for index, one in enumerate(windows):
+        for other in windows[index + 1 :]:
+            overlap = min(one[-1].end, other[-1].end) - max(one[0].start, other[0].start)
+            assert overlap <= 0.1 * 66
+
+
+def test_uncertain_characters_are_ignored():
+    from types import SimpleNamespace
+
+    from app.shorts.grouping import SceneLite
+
+    tags = {"character": [
+        {"tag": "son_goku", "mean": 0.97, "frames": 6},
+        {"tag": "vegeta", "mean": 0.55, "frames": 8},
+        {"tag": "kirby", "mean": 0.9, "frames": 1},
+    ]}
+    scene = SimpleNamespace(
+        id="x", position=0, start_seconds=0, end_seconds=4, duration_seconds=4, combined_score=50,
+        motion_mean=0, motion_peak=0, audio_rms_mean=0, audio_rms_peak=0, voice_ratio=0, speech_chars=0,
+        tags_json=tags, categories_json={},
+    )
+    assert SceneLite.from_model(scene).top_characters == ["son_goku"]

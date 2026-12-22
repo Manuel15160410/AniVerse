@@ -313,7 +313,11 @@ _NARRATIVE_TEMPLATES: dict[str, tuple[str, str]] = {
 
 
 def _characters(summary: dict) -> list[str]:
-    names = [_display_tag(name) for name, _ in (summary.get("characters") or [])[:3]]
+    """Personajes con presencia clara; una etiqueta suelta suele ser un error."""
+    minimum = max(1, 0.3 * int(summary.get("scene_count") or 0))
+    names = [
+        _display_tag(name) for name, count in (summary.get("characters") or [])[:3] if count >= minimum
+    ]
     return [name for name in dict.fromkeys(names) if name]
 
 
@@ -327,6 +331,22 @@ def narrative_title(summary: dict) -> str | None:
             pair, single = _NARRATIVE_TEMPLATES[category]
             return pair.format(a=names[0], b=names[1]) if len(names) > 1 else single.format(a=names[0])
     return None
+
+
+def quote_title(transcript: list[dict], start: float, end: float) -> str | None:
+    """La frase más expresiva del clip, literal: nunca afirma algo falso."""
+    best: tuple[int, int, str] | None = None
+    for segment in transcript:
+        if segment["start_seconds"] < start or segment["end_seconds"] > end:
+            continue
+        for sentence in re.findall(r"[^.!?…]+[.!?…]*", segment["text"]):
+            text = sentence.strip(" .,")
+            words = len(text.split())
+            if 3 <= words <= 10 and len(text) <= 60:
+                key = (int(text.endswith(("!", "?"))), words, text)
+                if best is None or key[:2] > best[:2]:
+                    best = key
+    return f"«{best[2]}»" if best else None
 
 
 def _series_name(summary: dict, episode_title: str) -> str:

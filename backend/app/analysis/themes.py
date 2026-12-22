@@ -29,6 +29,10 @@ _WINDOW = 4096
 _PER_SECOND = _RATE / _HOP
 _MATCH_SECONDS = 10
 _MATCH_SIMILARITY = 0.8
+#: Cortinillas: audio idéntico durante pocos segundos.
+_BUMPER_WINDOW_SECONDS = 5
+_BUMPER_SIMILARITY = 0.9
+_MIN_BUMPER_SECONDS = 6.5
 #: Más corto que esto suele ser música de fondo reutilizada, no un opening.
 _MIN_THEME_SECONDS = 30.0
 #: Más coincidencia que esto = el mismo episodio repetido, no un opening.
@@ -62,27 +66,37 @@ def fingerprint_samples(samples: np.ndarray) -> np.ndarray:
 
 def common_ranges(first: np.ndarray, second: np.ndarray) -> Ranges:
     """Tramos de ``first`` (segundos) que también suenan en ``second``."""
-    width = int(_MATCH_SECONDS * _PER_SECOND)
-    if len(first) < width or len(second) < width:
+    if min(len(first), len(second)) < _MATCH_SECONDS * _PER_SECOND:
         return []
     similarity = first @ second.T
-    matched = np.zeros(len(first), dtype=bool)
-    for lag in range(-(len(first) - width), len(second) - width + 1):
-        diagonal = np.diagonal(similarity, lag)
-        totals = np.cumsum(np.insert(diagonal, 0, 0.0))
+    themes = _matching(similarity, _MATCH_SECONDS, _MATCH_SIMILARITY)
+    if themes.mean() > _SAME_EPISODE_FRACTION:
+        return []
+    bumpers = _matching(similarity, _BUMPER_WINDOW_SECONDS, _BUMPER_SIMILARITY)
+    return _merge(
+        _runs(themes, _MIN_THEME_SECONDS) + _runs(bumpers, _MIN_BUMPER_SECONDS)
+    )
+
+
+def _matching(similarity: np.ndarray, seconds: float, threshold: float) -> np.ndarray:
+    """Instantes del primer episodio dentro de algún tramo coincidente."""
+    rows, columns = similarity.shape
+    width = int(seconds * _PER_SECOND)
+    matched = np.zeros(rows, dtype=bool)
+    for lag in range(-(rows - width), columns - width + 1):
+        totals = np.cumsum(np.insert(np.diagonal(similarity, lag), 0, 0.0))
         averages = (totals[width:] - totals[:-width]) / width
-        for start in np.flatnonzero(averages > _MATCH_SIMILARITY):
+        for start in np.flatnonzero(averages > threshold):
             offset = start + max(0, -lag)
             matched[offset : offset + width] = True
-    if matched.mean() > _SAME_EPISODE_FRACTION:
-        return []
+    return matched
+
+
+def _runs(matched: np.ndarray, minimum: float) -> Ranges:
     merged = _merge(
-        [
-            (index / _PER_SECOND, (index + 1) / _PER_SECOND)
-            for index in np.flatnonzero(matched)
-        ]
+        [(index / _PER_SECOND, (index + 1) / _PER_SECOND) for index in np.flatnonzero(matched)]
     )
-    return [(start, end) for start, end in merged if end - start >= _MIN_THEME_SECONDS]
+    return [(start, end) for start, end in merged if end - start >= minimum]
 
 
 def _merge(ranges: Ranges, gap: float = 3.0) -> Ranges:

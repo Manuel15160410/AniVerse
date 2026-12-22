@@ -55,6 +55,7 @@ from app.shorts.candidates import (
     deduplicate_candidates,
     draft_candidates_from_moments,
     score_candidates,
+    sliding_windows,
 )
 from app.shorts.grouping import SceneLite, group_scenes_into_moments, merge_tiny_moments
 from app.shorts.reframe import (
@@ -68,6 +69,7 @@ from app.shorts.reframe import (
 from app.shorts.editing import (
     edit_settings,
     narrative_title,
+    quote_title,
     store_cues,
     write_burn_file,
     write_subtitle_files,
@@ -249,6 +251,13 @@ def _drafts_from_rows(
         motion_timestamps=motion_timestamps,
         motion_values=motion_values,
         voice_segments=voice_segments,
+        extra_windows=sliding_windows(
+            scene_lites,
+            transcript_pairs,
+            target_seconds=target_seconds,
+            min_seconds=min_seconds,
+            max_seconds=max_seconds,
+        ),
     )
     if not drafts:
         raise AppError(
@@ -428,7 +437,7 @@ def _run_build_shorts_sync(ctx: JobContext) -> list[str]:
                 id=candidate_id,
                 episode_id=episode_id,
                 session_id=data["session_id"],
-                title=(llm_entry or {}).get("title") or narrative_title(summary) or f"Candidato {order}: {_category_label(draft)}",
+                title=(llm_entry or {}).get("title") or quote_title(data["transcript"], draft.start, draft.end) or narrative_title(summary) or f"Candidato {order}: {_category_label(draft)}",
                 start_seconds=draft.start,
                 end_seconds=draft.end,
                 duration_seconds=draft.duration,
@@ -479,7 +488,7 @@ def _run_build_shorts_sync(ctx: JobContext) -> list[str]:
                     min_seconds=min_seconds,
                     max_seconds=max_seconds,
                     fps=None,
-                    options_json={"order": order, "use_llm": use_llm, "edit": {"color": "vivid"}},
+                    options_json={"order": order, "use_llm": use_llm},
                 )
             )
             _persist_subtitles(
@@ -543,6 +552,7 @@ def _category_summary(draft: CandidateDraft) -> dict:
         for character in scene.top_characters[:3]:
             characters[character] = characters.get(character, 0) + 1
     return {
+        "scene_count": len(draft.scenes),
         "categories": sorted(categories.items(), key=lambda item: item[1], reverse=True)[:5],
         "characters": sorted(characters.items(), key=lambda item: item[1], reverse=True)[:5],
     }
