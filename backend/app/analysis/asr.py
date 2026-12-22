@@ -156,7 +156,7 @@ def align_to_speech(
                     end = max(offset, start + 0.08)
         if aligned and start < aligned[-1][1]:
             start = aligned[-1][1]
-            end = max(end, start + 0.08)
+            end = max(end, start + 0.15)
         aligned.append([round(start, 3), round(end, 3), word])
     return aligned
 

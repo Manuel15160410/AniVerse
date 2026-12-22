@@ -934,3 +934,13 @@ def test_every_word_gets_screen_time_even_if_times_collide():
     cues = [SubtitleCue(1.0, 1.4, "¡Piccolo!"), SubtitleCue(1.0, 2.0, "¡Hazlo rápido!")]
     events = _word_dialogues(cues, timed)
     assert len(events) == 3 and "¡PICCOLO!" in events[0][2]
+
+
+def test_very_short_phrases_are_kept():
+    from app.shorts.subtitles import collect_cues_for_window
+
+    def row(start: float, end: float, text: str) -> dict:
+        return {"start_seconds": start, "end_seconds": end, "text": text, "is_low_confidence": False}
+
+    rows = [row(9.0, 10.1, "Fuera"), row(12.0, 12.16, "¡Hazlo rápido!"), row(19.95, 22, "Tarde")]
+    assert [cue.text for cue in collect_cues_for_window(rows, 10.0, 20.0)] == ["¡Hazlo rápido!"]

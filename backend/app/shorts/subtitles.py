@@ -116,7 +116,8 @@ def collect_cues_for_window(
             continue
         overlap_start = max(start, clip_start)
         overlap_end = min(end, clip_end)
-        if overlap_end - overlap_start < 0.2:
+        # Un roce con el borde sobra; una frase breve entera («¡No!») se queda.
+        if overlap_end - overlap_start < min(0.2, 0.9 * (end - start)) or overlap_end <= overlap_start:
             continue
         total = max(0.05, end - start)
         fraction = (overlap_end - overlap_start) / total
