@@ -12,6 +12,7 @@ funciona con la puntuación heurística (degradación documentada).
 from __future__ import annotations
 
 import logging
+import shutil
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -39,6 +40,7 @@ from app.db.models import (
     new_uuid,
     utcnow,
 )
+from app.services.library_service import delete_shorts, protected_short_ids
 from app.services.task_manager import JobCanceled, JobContext
 from app.shorts import ollama_client, selector
 from app.shorts.candidates import (
@@ -57,19 +59,20 @@ from app.shorts.reframe import (
     EXPORT_WIDTH,
     PREVIEW_HEIGHT,
     PREVIEW_WIDTH,
-    ReframePlan,
     compute_plan,
-    motion_center_of_mass,
 )
-from app.shorts.render import RenderError, run_render_with_progress
+from app.shorts.editing import (
+    edit_settings,
+    store_cues,
+    write_burn_file,
+    write_subtitle_files,
+)
+from app.shorts.render import RenderError, make_thumbnail_from_video, run_render_with_progress
+from app.shorts.tracking import compute_track
 from app.shorts.subtitles import (
     SubtitleStyle,
     collect_cues_for_window,
-    describe_language,
     normalize_cues,
-    render_ass,
-    render_srt,
-    render_vtt,
 )
 
 logger = logging.getLogger(__name__)
@@ -260,7 +263,8 @@ async def run_build_shorts(ctx: JobContext) -> None:
     await asyncio.to_thread(_run_build_shorts_sync, ctx)
 
 
-def _run_build_shorts_sync(ctx: JobContext) -> None:
+def _run_build_shorts_sync(ctx: JobContext) -> list[str]:
+    """Construye y persiste los candidatos; devuelve los ids creados."""
     settings: Settings = ctx.settings
     payload = ctx.payload
     episode_id = str(payload.get("episode_id") or "")
@@ -335,44 +339,37 @@ def _run_build_shorts_sync(ctx: JobContext) -> None:
     ctx.report(88, "Guardando candidatos, subtítulos y reencuadre…")
     language = data["language"]
     language_probability = data["language_probability"]
-    language_info = describe_language(language, language_probability)
+    created_ids: list[str] = []
     with ctx.session_factory() as db:
-        # Reconstruir con los mismos parámetros (preset+objetivo) REEMPLAZA los
-        # candidatos anteriores del episodio, sea cual sea la sesión de análisis
-        # (evita duplicados confusos); otros parámetros se conservan (historial).
-        from sqlalchemy import delete
-
-        previous_ids: list[str] = []
-        for row in db.scalars(
-            select(ShortCandidate).where(
-                ShortCandidate.episode_id == episode_id,
-                ShortCandidate.duration_preset
-                == str(config_settings.get("duration_preset") or "estandar"),
-            )
-        ).all():
-            previous_config = db.scalar(
-                select(ShortClipConfig).where(ShortClipConfig.candidate_id == row.id)
-            )
-            if previous_config is not None and abs(previous_config.target_seconds - target_seconds) < 0.01:
-                previous_ids.append(row.id)
-        stale_dirs: list[Path] = []
-        for previous_id in previous_ids:
-            db.execute(delete(ShortSceneLink).where(ShortSceneLink.candidate_id == previous_id))
-            db.execute(delete(ShortCutPoint).where(ShortCutPoint.candidate_id == previous_id))
-            db.execute(delete(ShortClipConfig).where(ShortClipConfig.candidate_id == previous_id))
-            db.execute(delete(ShortSubtitle).where(ShortSubtitle.candidate_id == previous_id))
-            db.execute(delete(ShortReframe).where(ShortReframe.candidate_id == previous_id))
-            db.execute(delete(ShortRender).where(ShortRender.candidate_id == previous_id))
-            db.execute(delete(ShortExport).where(ShortExport.candidate_id == previous_id))
-            db.execute(delete(ShortCandidate).where(ShortCandidate.id == previous_id))
-            stale_dirs.append(settings.shorts_dir / previous_id)
-        db.commit()
-        for stale_dir in stale_dirs:
-            import shutil
-
-            shutil.rmtree(stale_dir, ignore_errors=True)
-        for order, draft in enumerate(drafts, start=1):
+        # Reconstruir con los mismos parámetros REEMPLAZA los candidatos sin
+        # tocar, pero conserva los favoritos, exportados o editados.
+        protected = protected_short_ids(db, episode_id)
+        rows = db.execute(
+            select(ShortCandidate, ShortClipConfig.target_seconds)
+            .outerjoin(ShortClipConfig, ShortClipConfig.candidate_id == ShortCandidate.id)
+            .where(ShortCandidate.episode_id == episode_id)
+        ).all()
+        kept_windows = [
+            (row.start_seconds, row.end_seconds) for row, _ in rows if row.id in protected
+        ]
+        stale_ids = [
+            row.id
+            for row, previous_target in rows
+            if row.id not in protected
+            and row.duration_preset == preset
+            and previous_target is not None
+            and abs(previous_target - target_seconds) < 0.01
+        ]
+        fresh = [
+            draft
+            for draft in drafts
+            if not any(_same_moment(draft.start, draft.end, *window) for window in kept_windows)
+        ]
+        already_saved = len(drafts) - len(fresh)
+        stale_directories = delete_shorts(db, settings, stale_ids)
+        for order, draft in enumerate(fresh, start=1):
             candidate_id = new_uuid()
+            created_ids.append(candidate_id)
             directory = _candidate_dir(settings, candidate_id)
             candidate = ShortCandidate(
                 id=candidate_id,
@@ -387,7 +384,7 @@ def _run_build_shorts_sync(ctx: JobContext) -> None:
                 heuristic_score=draft.score,
                 llm_review_json=_llm_entry(draft, drafts, llm_review),
                 status="candidate",
-                duration_preset=str(config_settings.get("duration_preset") or "estandar"),
+                duration_preset=preset,
                 category_summary_json=_category_summary(draft),
             )
             db.add(candidate)
@@ -424,7 +421,7 @@ def _run_build_shorts_sync(ctx: JobContext) -> None:
                 ShortClipConfig(
                     id=new_uuid(),
                     candidate_id=candidate_id,
-                    duration_preset=str(config_settings.get("duration_preset") or "estandar"),
+                    duration_preset=preset,
                     target_seconds=target_seconds,
                     min_seconds=min_seconds,
                     max_seconds=max_seconds,
@@ -446,16 +443,28 @@ def _run_build_shorts_sync(ctx: JobContext) -> None:
             _persist_reframe(
                 db=db,
                 candidate_id=candidate_id,
-                draft=draft,
                 episode_width=episode.width or 0,
                 episode_height=episode.height or 0,
-                motion_timestamps=data["motion_timestamps"],
-                motion_values=data["motion_values"],
             )
         db.commit()
+    for directory in stale_directories:
+        shutil.rmtree(directory, ignore_errors=True)
 
     seconds = round(time.monotonic() - started, 1)
-    ctx.report(100, f"{len(drafts)} candidatos construidos en {seconds} s (LLM: {llm_review['status'] if llm_review else 'desactivado'}).")
+    saved_note = f"; {already_saved} ya estaban guardados" if already_saved else ""
+    ctx.report(
+        100,
+        f"{len(created_ids)} candidatos construidos en {seconds} s{saved_note} "
+        f"(LLM: {llm_review['status'] if llm_review else 'desactivado'}).",
+    )
+    return created_ids
+
+
+def _same_moment(start: float, end: float, other_start: float, other_end: float) -> bool:
+    """¿Son prácticamente el mismo clip? (intersección / unión ≥ 80 %)."""
+    overlap = min(end, other_end) - max(start, other_start)
+    union = max(end, other_end) - min(start, other_start)
+    return union > 0 and overlap / union >= 0.8
 
 
 def _category_label(draft: CandidateDraft) -> str:
@@ -525,15 +534,6 @@ def _persist_subtitles(
     cues = collect_cues_for_window(transcript, clip_start, clip_end, language=language)
     cues = normalize_cues(cues, max_chars=style.max_chars_per_line)
     available = bool(cues)
-    srt_path = ass_path = vtt_path = None
-    if available:
-        srt_file = directory / "subtitles.srt"
-        ass_file = directory / "subtitles.ass"
-        vtt_file = directory / "subtitles.vtt"
-        srt_file.write_text(render_srt(cues), encoding="utf-8")
-        ass_file.write_text(render_ass(cues, style), encoding="utf-8")
-        vtt_file.write_text(render_vtt(cues), encoding="utf-8")
-        srt_path, ass_path, vtt_path = str(srt_file), str(ass_file), str(vtt_file)
     record = ShortSubtitle(
         id=new_uuid(),
         candidate_id=candidate_id,
@@ -542,12 +542,9 @@ def _persist_subtitles(
         is_original_language=True,
         translated=False,
         available=available,
-        enabled=available,
-        burned_in=available,
-        low_confidence_count=sum(1 for cue in cues if cue.low_confidence),
-        cues_json={"cues": [cue.__dict__ | {"fragments": cue.fragments} for cue in cues[:400]]}
-        if available
-        else None,
+        # Activados aunque falte transcripción: se aplican si se escriben a mano.
+        enabled=True,
+        burned_in=True,
         style_json={
             "font_name": style.font_name,
             "font_size": style.font_size,
@@ -564,10 +561,9 @@ def _persist_subtitles(
             "max_chars_per_line": style.max_chars_per_line,
             "max_lines": style.max_lines,
         },
-        srt_path=srt_path,
-        ass_path=ass_path,
-        vtt_path=vtt_path,
     )
+    store_cues(record, cues, edited=False)
+    write_subtitle_files(record, directory)
     db.add(record)
     return record
 
@@ -579,28 +575,21 @@ def _persist_reframe(
     *,
     db,
     candidate_id: str,
-    draft: CandidateDraft,
     episode_width: int,
     episode_height: int,
-    motion_timestamps: list[float],
-    motion_values: list[float],
 ) -> ShortReframe:
     src_w = episode_width or 640
     src_h = episode_height or 360
-    smart = motion_center_of_mass(
-        list(zip(motion_timestamps, motion_values, strict=False)),
-        draft.start,
-        draft.end,
-    )
-    mode = "smart" if smart is not None else "center"
-    plan = compute_plan(src_w, src_h, mode=mode, smart_center=smart)
+    # El seguimiento por planos se calcula al renderizar o previsualizar.
+    mode = "smart"
+    plan = compute_plan(src_w, src_h, mode=mode)
     record = ShortReframe(
         id=new_uuid(),
         candidate_id=candidate_id,
         mode=mode,
         x_offset=0.0,
         y_offset=0.0,
-        smart_center=round(smart, 4) if smart is not None else None,
+        smart_center=None,
         blur_background=False,
         src_width=src_w,
         src_height=src_h,
@@ -620,11 +609,17 @@ def _load_candidate_bundle(ctx: JobContext, candidate_id: str) -> dict:
             raise AppError(404, "short_not_found", "El Short solicitado no existe.")
         episode = db.get(Episode, candidate.episode_id)
         if episode is None:
-            raise AppError(404, "episode_not_found", "El episodio del Short no existe.")
-        config = db.get(ShortClipConfig, candidate_id)
+            raise AppError(
+                409, "source_missing", "El episodio original ya no está en la biblioteca: no se puede volver a renderizar."
+            )
+        if not Path(episode.original_path).is_file():
+            raise AppError(409, "source_missing", "El archivo del episodio no está disponible en disco.")
+        config = db.scalar(select(ShortClipConfig).where(ShortClipConfig.candidate_id == candidate_id))
         subtitle = db.scalar(select(ShortSubtitle).where(ShortSubtitle.candidate_id == candidate_id))
         reframe = db.scalar(select(ShortReframe).where(ShortReframe.candidate_id == candidate_id))
+        shorts_config = default_shorts_config(db)
         return {
+            "enable_nvenc": bool((shorts_config.settings_json or {}).get("enable_nvenc")),
             "candidate": candidate,
             "episode": episode,
             "config": config,
@@ -633,11 +628,38 @@ def _load_candidate_bundle(ctx: JobContext, candidate_id: str) -> dict:
         }
 
 
+def ensure_track(
+    session_factory, settings: Settings, candidate_id: str, bundle: dict, cancel_check=None
+) -> list[tuple[float, float]] | None:
+    """Seguimiento por planos del clip: se calcula una vez por montaje."""
+    reframe, candidate, episode = bundle["reframe"], bundle["candidate"], bundle["episode"]
+    window = [candidate.start_seconds, candidate.end_seconds]
+    stored = (reframe.plan_json or {}).get("track") or {}
+    if stored.get("window") == window:
+        return [tuple(item) for item in stored["shots"]]
+    track = compute_track(
+        settings,
+        Path(episode.original_path),
+        candidate.start_seconds,
+        candidate.duration_seconds,
+        fps=episode.fps,
+        cancel_check=cancel_check,
+    )
+    with session_factory() as db:
+        record = db.scalar(select(ShortReframe).where(ShortReframe.candidate_id == candidate_id))
+        if record is not None:
+            record.plan_json = {**(record.plan_json or {}), "track": {"window": window, "shots": track}}
+            record.smart_center = track[0][1]
+            db.commit()
+    return track
+
+
 def _build_render_request(
     settings: Settings,
     bundle: dict,
     *,
     kind: str,
+    track: list[tuple[float, float]] | None = None,
 ) -> tuple[Any, Any]:
     """Construye RenderRequest desde la configuración persistida."""
     from app.shorts.render import RenderRequest
@@ -657,25 +679,29 @@ def _build_render_request(
         mode=reframe.mode,
         x_offset=reframe.x_offset,
         y_offset=reframe.y_offset,
-        smart_center=reframe.smart_center,
+        track=track,
     )
-    subtitles_path: Path | None = None
-    if subtitle and subtitle.available and subtitle.enabled and subtitle.burned_in and subtitle.ass_path:
-        ass_file = Path(subtitle.ass_path)
-        subtitles_path = ass_file if ass_file.is_file() else None
+    edit = edit_settings(config)
+    directory = _candidate_dir(settings, candidate.id)
+    subtitles_path = write_burn_file(subtitle, edit, directory)
     fps = config.fps if config else None
     request = RenderRequest(
         source_path=Path(episode.original_path),
-        output_path=_candidate_dir(settings, candidate.id) / ("export.mp4" if kind == "export" else "preview.mp4"),
+        output_path=directory / ("export.mp4" if kind == "export" else "preview.mp4"),
         start_seconds=candidate.start_seconds,
         duration_seconds=candidate.duration_seconds,
         plan=plan,
         kind=kind,
         fps=fps,
         subtitles_path=subtitles_path,
-        use_nvenc=bool(getattr(settings, "enable_nvenc", False)),
+        use_nvenc=bundle["enable_nvenc"],
         source_has_audio=bool(episode.has_audio),
         source_audio_codec=episode.audio_codec,
+        speed=float(edit["speed"]),
+        volume=float(edit["volume"]),
+        normalize_audio=bool(edit["normalize_audio"]),
+        fade_seconds=float(edit["fade_seconds"]),
+        color=str(edit["color"]),
     )
     return request, plan
 
@@ -712,8 +738,8 @@ def _run_render_sync(ctx: JobContext, kind: str) -> None:
     settings: Settings = ctx.settings
     candidate_id = str(ctx.payload.get("candidate_id") or "")
     bundle = _load_candidate_bundle(ctx, candidate_id)
-    candidate = bundle["candidate"]
-    request, plan = _build_render_request(settings, bundle, kind=kind)
+    duration = bundle["candidate"].duration_seconds
+    previous_status = bundle["candidate"].status
 
     with ctx.session_factory() as db:
         render = ShortRender(
@@ -723,56 +749,63 @@ def _run_render_sync(ctx: JobContext, kind: str) -> None:
             kind=kind,
             status="running",
             started_at=utcnow(),
-            width=request.plan.dst_width,
-            height=request.plan.dst_height,
-            duration_seconds=candidate.duration_seconds,
+            duration_seconds=duration,
         )
         db.add(render)
-        candidate.status = "preview_pending" if kind == "preview" else candidate.status
+        if kind == "preview":
+            db.get(ShortCandidate, candidate_id).status = "preview_pending"
         db.commit()
         render_id = render.id
 
-    ctx.report(3, f"Preparando render {kind} {request.plan.dst_width}×{request.plan.dst_height}…")
-
-    def on_progress(percent: float, seconds_rendered: float) -> None:
-        ctx.report(int(percent), f"Render {kind}: {int(percent)} % ({seconds_rendered:.0f} s procesados)")
-
-    def cancel_check() -> None:
-        ctx.check_cancel()
+    def close_render(status: str, error: str, candidate_status: str) -> None:
+        with ctx.session_factory() as db:
+            record = db.get(ShortRender, render_id)
+            if record is not None:
+                record.status = status
+                record.error = error[:1000]
+                record.finished_at = utcnow()
+            candidate = db.get(ShortCandidate, candidate_id)
+            if candidate is not None:
+                candidate.status = candidate_status
+                if status == "failed":
+                    candidate.error_message = error[:1000]
+            db.commit()
 
     try:
+        track = None
+        if bundle["reframe"].mode == "smart":
+            ctx.report(1, "Localizando la acción en cada plano…")
+            track = ensure_track(ctx.session_factory, settings, candidate_id, bundle, ctx.check_cancel)
+        request, plan = _build_render_request(settings, bundle, kind=kind, track=track)
+        ctx.report(3, f"Preparando render {kind} {plan.dst_width}×{plan.dst_height}…")
         metrics = run_render_with_progress(
             settings,
             request,
-            total_duration_hint=candidate.duration_seconds,
-            on_progress=on_progress,
-            cancel_check=cancel_check,
+            total_duration_hint=duration,
+            on_progress=lambda percent, seconds: ctx.report(
+                int(percent), f"Render {kind}: {int(percent)} % ({seconds:.0f} s procesados)"
+            ),
+            cancel_check=ctx.check_cancel,
         )
     except JobCanceled:
-        with ctx.session_factory() as db:
-            render = db.get(ShortRender, render_id)
-            if render is not None:
-                render.status = "canceled"
-                render.error = "Cancelado por el usuario."
-                render.finished_at = utcnow()
-                candidate = db.get(ShortCandidate, candidate_id)
-                if candidate is not None and kind == "preview":
-                    candidate.status = "candidate"
-            db.commit()
+        close_render("canceled", "Cancelado por el usuario.", previous_status)
+        raise
+    except AppError as exc:
+        close_render("failed", exc.message, "error")
         raise
     except RenderError as exc:
-        with ctx.session_factory() as db:
-            render = db.get(ShortRender, render_id)
-            if render is not None:
-                render.status = "failed"
-                render.error = str(exc)[:1000]
-                render.finished_at = utcnow()
-            candidate = db.get(ShortCandidate, candidate_id)
-            if candidate is not None:
-                candidate.status = "error"
-                candidate.error_message = str(exc)[:1000]
-            db.commit()
+        close_render("failed", str(exc), "error")
         raise AppError(500, "render_failed", str(exc)) from exc
+    except Exception as exc:
+        close_render("failed", f"Error inesperado: {exc}", "error")
+        raise
+
+    thumbnail: Path | None = _candidate_dir(settings, candidate_id) / "thumbnail.jpg"
+    try:
+        make_thumbnail_from_video(settings, request.output_path, thumbnail)
+    except RenderError as exc:
+        logger.warning("Miniatura del Short falló: %s", exc)
+        thumbnail = None
 
     with ctx.session_factory() as db:
         render = db.get(ShortRender, render_id)
@@ -781,22 +814,19 @@ def _run_render_sync(ctx: JobContext, kind: str) -> None:
             render.progress = 100
             render.file_path = str(request.output_path)
             render.size_bytes = metrics["output_bytes"]
+            render.width, render.height = plan.dst_width, plan.dst_height
+            render.duration_seconds = round(request.output_seconds, 3)
             render.finished_at = utcnow()
             render.metrics_json = metrics
         candidate = db.get(ShortCandidate, candidate_id)
         if candidate is not None:
+            candidate.error_message = None
+            if thumbnail is not None:
+                candidate.thumbnail_path = str(thumbnail)
             if kind == "preview":
                 candidate.status = "preview_ready"
-                from app.shorts.render import make_thumbnail_from_video
-
-                try:
-                    thumbnail = _candidate_dir(settings, candidate_id) / "thumbnail.jpg"
-                    make_thumbnail_from_video(settings, request.output_path, thumbnail)
-                    candidate.thumbnail_path = str(thumbnail)
-                except RenderError as exc:
-                    logger.warning("Miniatura del Short falló: %s", exc)
             else:
-                candidate.status = "ready_to_export"
+                candidate.status = "ready_to_export"  # exportado (nombre histórico)
                 db.add(
                     ShortExport(
                         id=new_uuid(),
@@ -804,15 +834,19 @@ def _run_render_sync(ctx: JobContext, kind: str) -> None:
                         render_id=render_id,
                         output_path=str(request.output_path),
                         format="mp4",
-                        width=request.plan.dst_width,
-                        height=request.plan.dst_height,
+                        width=plan.dst_width,
+                        height=plan.dst_height,
                         size_bytes=metrics["output_bytes"],
                         status="completed",
                     )
                 )
         db.commit()
 
-    ctx.report(100, f"Render {kind} completado: {request.output_path.name} ({metrics['output_bytes'] / 1e6:.1f} MB en {metrics['wall_seconds']} s)")
+    ctx.report(
+        100,
+        f"Render {kind} completado: {request.output_path.name} "
+        f"({metrics['output_bytes'] / 1e6:.1f} MB en {metrics['wall_seconds']} s)",
+    )
 
 
 # ============================================================== LLM download

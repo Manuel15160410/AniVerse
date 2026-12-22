@@ -11,6 +11,9 @@ function formatTime(seconds: number): string {
   return `${h > 0 ? `${h}:` : ""}${mm}:${String(s).padStart(2, "0")}`;
 }
 
+const PLAYBACK_RATES = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2];
+const FRAME_SECONDS = 1 / 30;
+
 export interface VideoPlayerProps {
   src: string;
   /** Pista VTT generada localmente (subtítulos suaves, conmutables). */
@@ -34,6 +37,8 @@ export function VideoPlayer({ src, vttUrl, poster, title, autoPlay = false }: Vi
   const [duration, setDuration] = useState(0);
   const [volume, setVolume] = useState(1);
   const [muted, setMuted] = useState(false);
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const [rate, setRate] = useState(1);
   const [loop, setLoop] = useState(false);
   const [subtitlesOn, setSubtitlesOn] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -92,6 +97,27 @@ export function VideoPlayer({ src, vttUrl, poster, title, autoPlay = false }: Vi
     setMuted(video.muted);
   }, []);
 
+  const stepFrame = useCallback(
+    (direction: 1 | -1) => {
+      videoRef.current?.pause();
+      seekBy(direction * FRAME_SECONDS);
+    },
+    [seekBy],
+  );
+
+  const applyRate = useCallback((value: number) => {
+    const video = videoRef.current;
+    if (!video) return;
+    video.defaultPlaybackRate = value; // se conserva al cambiar de vídeo
+    video.playbackRate = value;
+    setRate(value);
+  }, []);
+
+  const toggleFullscreen = useCallback(() => {
+    if (document.fullscreenElement) void document.exitFullscreen();
+    else void stageRef.current?.requestFullscreen().catch(() => undefined);
+  }, []);
+
   const toggleLoop = useCallback(() => {
     const video = videoRef.current;
     if (!video) return;
@@ -108,11 +134,12 @@ export function VideoPlayer({ src, vttUrl, poster, title, autoPlay = false }: Vi
     if (track) track.mode = next ? "showing" : "hidden";
   }, [subtitlesOn]);
 
-  // Atajos de teclado (espacio, flechas).
+  // Atajos: espacio/K, flechas o J/L, coma y punto (fotograma), M, R, F.
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
       const target = event.target as HTMLElement | null;
-      if (target && ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName)) return;
+      if (target && ["INPUT", "TEXTAREA", "SELECT", "BUTTON", "A"].includes(target.tagName)) return;
       if (event.code === "Space") {
         event.preventDefault();
         togglePlay();
@@ -120,6 +147,18 @@ export function VideoPlayer({ src, vttUrl, poster, title, autoPlay = false }: Vi
         seekBy(event.shiftKey ? -10 : -5);
       } else if (event.code === "ArrowRight") {
         seekBy(event.shiftKey ? 10 : 5);
+      } else if (event.code === "KeyK") {
+        togglePlay();
+      } else if (event.code === "KeyJ") {
+        seekBy(-10);
+      } else if (event.code === "KeyL") {
+        seekBy(10);
+      } else if (event.key === ",") {
+        stepFrame(-1);
+      } else if (event.key === ".") {
+        stepFrame(1);
+      } else if (event.code === "KeyF") {
+        toggleFullscreen();
       } else if (event.code === "KeyM") {
         toggleMute();
       } else if (event.code === "KeyR") {
@@ -128,12 +167,12 @@ export function VideoPlayer({ src, vttUrl, poster, title, autoPlay = false }: Vi
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [togglePlay, seekBy, toggleMute, restart]);
+  }, [togglePlay, seekBy, stepFrame, toggleFullscreen, toggleMute, restart]);
 
   return (
     <div className="player">
       {title ? <div className="player__title">{title}</div> : null}
-      <div className="player__stage">
+      <div className="player__stage" ref={stageRef}>
         <video
           ref={videoRef}
           src={src}
@@ -202,6 +241,27 @@ export function VideoPlayer({ src, vttUrl, poster, title, autoPlay = false }: Vi
           </button>
           <button type="button" className="btn btn--ghost btn--sm" onClick={() => seekBy(10)} title="Avanzar 10 s">
             +10 s
+          </button>
+          <button type="button" className="btn btn--ghost btn--sm" onClick={() => stepFrame(-1)} title="Fotograma anterior (,)" aria-label="Fotograma anterior">
+            ⏴|
+          </button>
+          <button type="button" className="btn btn--ghost btn--sm" onClick={() => stepFrame(1)} title="Fotograma siguiente (.)" aria-label="Fotograma siguiente">
+            |⏵
+          </button>
+          <select
+            className="player__rate"
+            value={rate}
+            onChange={(event) => applyRate(Number(event.target.value))}
+            aria-label="Velocidad de reproducción"
+          >
+            {PLAYBACK_RATES.map((value) => (
+              <option key={value} value={value}>
+                {value}×
+              </option>
+            ))}
+          </select>
+          <button type="button" className="btn btn--ghost btn--sm" onClick={toggleFullscreen} title="Pantalla completa (F)">
+            ⛶ Pantalla completa
           </button>
           <div className="player__volume">
             <button type="button" className="btn btn--ghost btn--sm" onClick={toggleMute} title="Silenciar (M)">

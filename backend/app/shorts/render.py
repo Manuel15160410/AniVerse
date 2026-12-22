@@ -17,8 +17,11 @@ from __future__ import annotations
 import asyncio
 import logging
 import shutil
+import os
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -62,6 +65,16 @@ class RenderRequest:
     use_nvenc: bool = False
     source_has_audio: bool = True
     source_audio_codec: str | None = None
+    speed: float = 1.0
+    volume: float = 1.0
+    normalize_audio: bool = False
+    fade_seconds: float = 0.0
+    color: str = "none"
+
+    @property
+    def output_seconds(self) -> float:
+        """Duración del archivo final (tras aplicar la velocidad)."""
+        return self.duration_seconds / self.speed
 
 
 def resolve_binary(settings: Settings, binary: str) -> str:
@@ -81,13 +94,17 @@ def probe_nvenc(settings: Settings) -> bool:
         return False
     try:
         result = subprocess.run(
-            [ffmpeg, "-hide_banner", "-encoders"],
+            # Codificar de verdad: el encoder puede estar compilado sin haber GPU.
+            [
+                ffmpeg, "-hide_banner", "-v", "error",
+                "-f", "lavfi", "-i", "color=size=256x256:rate=30:duration=0.2",
+                "-c:v", "h264_nvenc", "-f", "null", "-",
+            ],
             capture_output=True,
-            text=True,
             timeout=20,
             creationflags=_CREATE_NO_WINDOW,
         )
-        return "h264_nvenc" in (result.stdout or "")
+        return result.returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         return False
 
@@ -109,9 +126,57 @@ def _fps_args(request: RenderRequest) -> list[str]:
     return []
 
 
+#: Ajustes de color predefinidos.
+COLOR_FILTERS = {
+    "none": None,
+    "vivid": "eq=saturation=1.25:contrast=1.06",
+    "cinematic": "eq=saturation=0.9:contrast=1.12:gamma=0.96",
+}
+
+
+def _color_filter(request: RenderRequest) -> str | None:
+    if request.color not in COLOR_FILTERS:
+        raise RenderError(f"Ajuste de color desconocido: {request.color}")
+    return COLOR_FILTERS[request.color]
+
+
+def _fade_window(request: RenderRequest) -> tuple[float, float] | None:
+    if request.fade_seconds <= 0:
+        return None
+    length = min(request.fade_seconds, request.output_seconds / 3)
+    return length, request.output_seconds - length
+
+
+def _timing_filters(request: RenderRequest) -> list[str]:
+    """Van al final: subtítulos y encuadre trabajan en el tiempo del clip."""
+    filters: list[str] = []
+    if abs(request.speed - 1.0) > 1e-3:
+        filters.append(f"setpts=PTS/{request.speed:.3f}")
+    if window := _fade_window(request):
+        length, start = window
+        filters += [f"fade=t=in:st=0:d={length:.3f}", f"fade=t=out:st={start:.3f}:d={length:.3f}"]
+    return filters
+
+
+def _audio_filters(request: RenderRequest) -> list[str]:
+    filters: list[str] = []
+    if abs(request.speed - 1.0) > 1e-3:
+        filters.append(f"atempo={request.speed:.3f}")  # conserva el tono
+    if request.normalize_audio:
+        filters.append("loudnorm=I=-14:TP=-1.5:LRA=11")
+    if abs(request.volume - 1.0) > 1e-3:
+        filters += [f"volume={request.volume:.3f}", "alimiter=limit=0.95:level=false"]
+    if window := _fade_window(request):
+        length, start = window
+        filters += [f"afade=t=in:st=0:d={length:.3f}", f"afade=t=out:st={start:.3f}:d={length:.3f}"]
+    return filters
+
+
 def _audio_args(request: RenderRequest) -> list[str]:
     if not request.source_has_audio:
         return ["-an"]
+    if filters := _audio_filters(request):
+        return ["-af", ",".join(filters), "-c:a", "aac", "-b:a", _AUDIO_BITRATE, "-ar", "44100", "-ac", "2"]
     if (request.source_audio_codec or "").lower() == "aac" and request.kind == "preview":
         return ["-c:a", "copy"]
     return ["-c:a", "aac", "-b:a", _AUDIO_BITRATE, "-ar", "44100", "-ac", "2"]
@@ -120,7 +185,12 @@ def _audio_args(request: RenderRequest) -> list[str]:
 def build_render_args(settings: Settings, request: RenderRequest) -> list[str]:
     """Construye el comando FFmpeg completo (lista, sin shell)."""
     ffmpeg = resolve_binary(settings, settings.ffmpeg_path)
-    vf, filter_complex = build_render_filter(request.plan, subtitles_path=str(request.subtitles_path) if request.subtitles_path else None)
+    vf, filter_complex = build_render_filter(
+        request.plan,
+        subtitles_path=str(request.subtitles_path) if request.subtitles_path else None,
+        color=_color_filter(request),
+        extra_filters=_timing_filters(request),
+    )
     command = [
         ffmpeg,
         "-y",
@@ -138,6 +208,10 @@ def build_render_args(settings: Settings, request: RenderRequest) -> list[str]:
         command += ["-filter_complex", filter_complex, "-map", "[out]"]
         if request.source_has_audio:
             command += ["-map", "0:a:0"]
+    if vf:
+        command += ["-map", "0:v:0"]
+        if request.source_has_audio:
+            command += ["-map", "0:a:0"]
     command += [
         *_video_codec_args(settings, request),
         *_fps_args(request),
@@ -150,10 +224,12 @@ def build_render_args(settings: Settings, request: RenderRequest) -> list[str]:
 
 
 def build_frame_preview_args(settings: Settings, request: RenderRequest, output: Path) -> list[str]:
-    """Render de UN fotograma con el mismo encuadre (para la vista de recorte)."""
+    """Render del fotograma en ``start_seconds`` con el mismo encuadre."""
     ffmpeg = resolve_binary(settings, settings.ffmpeg_path)
-    vf, filter_complex = build_render_filter(request.plan, subtitles_path=None)
-    seek = max(0.0, request.start_seconds + request.duration_seconds / 2)
+    vf, filter_complex = build_render_filter(
+        request.plan, subtitles_path=None, color=_color_filter(request)
+    )
+    seek = max(0.0, request.start_seconds)
     command = [
         ffmpeg,
         "-y",
@@ -204,83 +280,97 @@ def run_render_with_progress(
     FFmpeg; ``cancel_check()`` debe lanzar excepción si el usuario canceló.
     Devuelve métricas {seconds_rendered, wall_seconds, output_bytes}.
     """
-    import time
-
+    # Se escribe en un archivo parcial: un fallo o una cancelación nunca
+    # destruyen el render bueno anterior.
+    output = request.output_path
+    partial = output.with_name(f"{output.stem}.part{output.suffix}")
     command = build_render_args(settings, request)
-    request.output_path.parent.mkdir(parents=True, exist_ok=True)
+    command[-1] = str(partial)
+    output.parent.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
-    process = subprocess.Popen(
-        command,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        creationflags=_CREATE_NO_WINDOW,
-    )
     rendered_seconds = 0.0
     last_reported = -1.0
-    timed_out = False
-    try:
-        assert process.stdout is not None
-        for line in process.stdout:
-            line = line.strip()
-            if cancel_check is not None:
-                cancel_check()
-            if line.startswith("out_time_ms=") or line.startswith("out_time_us="):
-                try:
-                    rendered_seconds = max(0.0, float(line.split("=", 1)[1]) / 1_000_000.0)
-                except ValueError:
-                    continue
-                hint = total_duration_hint or request.duration_seconds
-                percent = min(99.0, 100.0 * rendered_seconds / max(0.2, hint))
-                if on_progress is not None and percent - last_reported >= 1.5:
-                    last_reported = percent
-                    on_progress(percent, rendered_seconds)
-        try:
-            process.wait(timeout=_RENDER_TIMEOUT_SECONDS)
-        except subprocess.TimeoutExpired:
-            timed_out = True
-    except RenderCanceled:
-        _kill(process)
-        try:
-            process.wait(timeout=5)
-        except subprocess.TimeoutExpired:  # pragma: no cover
-            pass
-        _cleanup_partial(request.output_path)
-        raise
-    except Exception:
-        _kill(process)
-        raise
-    finally:
-        if process.poll() is None:  # por seguridad (excepciones previas)
-            _kill(process)
+    expected_seconds = max(0.2, (total_duration_hint or request.duration_seconds) / request.speed)
+    timed_out = threading.Event()
 
-    if timed_out:
-        raise RenderError("El render excedió el tiempo máximo permitido.")
-    if process.returncode != 0:
-        stderr_text = ""
-        if process.stderr is not None:
+    try:
+        # stderr a archivo: una tubería sin leer bloquearía FFmpeg al llenarse.
+        with tempfile.TemporaryFile() as errors:
+            process = subprocess.Popen(
+                command,
+                stdout=subprocess.PIPE,
+                stderr=errors,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                creationflags=_CREATE_NO_WINDOW,
+            )
+
+            def on_timeout() -> None:
+                timed_out.set()
+                _kill(process)
+
+            watchdog = threading.Timer(_RENDER_TIMEOUT_SECONDS, on_timeout)
+            watchdog.daemon = True
+            watchdog.start()
             try:
-                stderr_text = process.stderr.read()[:800]
-            except Exception:  # noqa: BLE001
-                stderr_text = ""
-        if request.output_path.exists():
-            try:
-                request.output_path.unlink()
-            except OSError:
-                pass
-        raise RenderError(f"FFmpeg falló (código {process.returncode}): {stderr_text or 'sin detalle'}")
-    if not request.output_path.is_file():
-        raise RenderError("FFmpeg terminó sin crear el archivo de salida.")
+                assert process.stdout is not None
+                for line in process.stdout:
+                    if cancel_check is not None:
+                        cancel_check()
+                    key, _, value = line.strip().partition("=")
+                    if key != "out_time_us":
+                        continue
+                    try:
+                        rendered_seconds = max(0.0, float(value) / 1_000_000.0)
+                    except ValueError:
+                        continue
+                    percent = min(99.0, 100.0 * rendered_seconds / expected_seconds)
+                    if on_progress is not None and percent - last_reported >= 1.5:
+                        last_reported = percent
+                        on_progress(percent, rendered_seconds)
+                process.wait()
+            finally:
+                watchdog.cancel()
+                if process.poll() is None:
+                    _kill(process)
+                process.wait()
+                process.stdout.close()
+
+            if timed_out.is_set():
+                raise RenderError("El render excedió el tiempo máximo permitido.")
+            if process.returncode != 0:
+                errors.seek(0)
+                detail = errors.read(800).decode("utf-8", "replace").strip()
+                raise RenderError(f"FFmpeg falló (código {process.returncode}): {detail or 'sin detalle'}")
+        if not partial.is_file():
+            raise RenderError("FFmpeg terminó sin crear el archivo de salida.")
+        _replace_output(partial, output)
+    except BaseException:
+        _cleanup_partial(partial)
+        raise
 
     if on_progress is not None:
-        on_progress(100.0, request.duration_seconds)
+        on_progress(100.0, request.output_seconds)
     return {
         "seconds_rendered": round(rendered_seconds, 2),
         "wall_seconds": round(time.monotonic() - started, 1),
-        "output_bytes": request.output_path.stat().st_size,
+        "output_bytes": output.stat().st_size,
     }
+
+
+def _replace_output(partial: Path, output: Path) -> None:
+    """Publica el render. En Windows el reproductor puede retener el anterior."""
+    for attempt in range(20):
+        try:
+            os.replace(partial, output)
+            return
+        except PermissionError as exc:
+            if attempt == 19:
+                raise RenderError(
+                    f"No se pudo reemplazar {output.name}: ciérralo en otros programas y reintenta."
+                ) from exc
+            time.sleep(0.25)
 
 
 def _kill(process: subprocess.Popen) -> None:

@@ -95,6 +95,11 @@ function startBackend() {
   backendProcess.stderr?.on("data", (chunk) =>
     process.stderr.write(`[backend] ${chunk}`)
   );
+  // Sin este manejador, un Python inexistente cerraría la aplicación.
+  backendProcess.on("error", (error) => {
+    console.error("[aniverse] no se pudo ejecutar el backend:", error.message);
+    backendProcess = null;
+  });
   backendProcess.on("exit", (code) => {
     console.log(`[aniverse] backend terminó (código ${code})`);
     backendProcess = null;

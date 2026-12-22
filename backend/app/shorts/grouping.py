@@ -170,6 +170,10 @@ def compute_join(
     dialog_crosses = _dialog_crosses(a, b, transcript_segments)
     if dialog_crosses:
         score = 1.0
+    elif not (a.top_categories or b.top_categories or a.top_characters or b.top_characters):
+        # Sin modelos de visión descargados solo hay movimiento: con los pesos
+        # normales ninguna unión llegaría al umbral y no saldría ningún Short.
+        score = motion
     else:
         score = 0.45 * semantic + 0.30 * characters + 0.25 * motion
     return Join(round(score, 4), dialog_crosses, round(semantic, 4), round(motion, 4), round(characters, 4), round(gap, 4))

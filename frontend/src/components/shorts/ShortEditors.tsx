@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { ShortDetail } from "../../api/types";
 import { api } from "../../api/client";
 
@@ -21,6 +21,21 @@ const ALIGNMENT_OPTIONS: ReadonlyArray<{ value: number; label: string }> = [
   { value: 8, label: "Arriba centro" },
   { value: 2, label: "Abajo centro" },
   { value: 5, label: "Centro" },
+];
+
+const STYLE_PRESETS: ReadonlyArray<{ label: string; style: Partial<SubtitleStyleState> }> = [
+  {
+    label: "Clásico",
+    style: { font_name: "Arial", font_size: 58, primary_colour: "&H00FFFFFF", outline_colour: "&H00000000", outline: 3, shadow: 1, border_style: 1 },
+  },
+  {
+    label: "Amarillo anime",
+    style: { font_name: "Trebuchet MS", font_size: 68, primary_colour: "&H0000E5FF", outline_colour: "&H00000000", outline: 5, shadow: 1, border_style: 1 },
+  },
+  {
+    label: "Impacto",
+    style: { font_name: "Impact", font_size: 80, primary_colour: "&H00FFFFFF", outline_colour: "&H00000000", outline: 6, shadow: 2, border_style: 1 },
+  },
 ];
 
 /**
@@ -51,6 +66,7 @@ export function SubtitleStyleEditor({
     margin_v: Number(style.margin_v ?? 340),
     max_chars_per_line: Number(style.max_chars_per_line ?? 34),
   });
+  const [enabled, setEnabled] = useState(subtitle?.enabled ?? true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -74,7 +90,7 @@ export function SubtitleStyleEditor({
     setError(null);
     try {
       await api.updateShort(detail.candidate.id, {
-        subtitle_enabled: true,
+        subtitle_enabled: enabled,
         subtitle_style: { ...state },
       });
       const refreshed = await api.getShort(detail.candidate.id);
@@ -89,12 +105,24 @@ export function SubtitleStyleEditor({
   return (
     <div className="subtitle-editor">
       <p className="muted subtitle-editor__note">
-        {subtitle.note}{" "}
+        {subtitle.language ? subtitle.note : "Subtítulos escritos a mano."}{" "}
         {subtitle.low_confidence_count > 0
           ? `${subtitle.low_confidence_count} fragmento(s) de baja confianza marcados con (?) — no se presentan como confirmados.`
-          : "Transcripción de confianza razonable."}
+          : null}
       </p>
+      <h4>Estilo</h4>
+      <div className="actions-row">
+        {STYLE_PRESETS.map((preset) => (
+          <button key={preset.label} type="button" className="btn btn--ghost btn--sm" onClick={() => update(preset.style)}>
+            {preset.label}
+          </button>
+        ))}
+      </div>
       <div className="form-grid">
+        <label className="checkbox">
+          <input type="checkbox" checked={enabled} onChange={(event) => setEnabled(event.target.checked)} />
+          Mostrar subtítulos en el vídeo
+        </label>
         <label>
           Tipografía
           <select
@@ -270,18 +298,31 @@ export function ReframeEditor({
   const [mode, setMode] = useState(reframe?.mode ?? "center");
   const [xOffset, setXOffset] = useState(reframe?.x_offset ?? 0);
   const [yOffset, setYOffset] = useState(reframe?.y_offset ?? 0);
+  const duration = detail.candidate.duration_seconds;
+  const [at, setAt] = useState(Math.round((duration / 2) * 10) / 10);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // Cada fotograma lo renderiza FFmpeg: se espera a que paren los controles.
+  const buildFrameUrl = () =>
+    api.getShortFramePreviewUrl(detail.candidate.id, {
+      mode,
+      x_offset: xOffset,
+      y_offset: yOffset,
+      at,
+      v: `${detail.candidate.start_seconds}-${detail.edit.color}`,
+    });
+  const [frameUrl, setFrameUrl] = useState(buildFrameUrl);
+  const nextFrameUrl = buildFrameUrl();
+  useEffect(() => {
+    const timer = window.setTimeout(() => setFrameUrl(nextFrameUrl), 300);
+    return () => window.clearTimeout(timer);
+  }, [nextFrameUrl]);
 
   if (!reframe) {
     return <p className="muted">Este candidato aún no tiene configuración de reencuadre.</p>;
   }
 
-  const frameUrl = api.getShortFramePreviewUrl(detail.candidate.id, {
-    mode,
-    x_offset: xOffset,
-    y_offset: yOffset,
-  });
 
   const save = async () => {
     setSaving(true);
@@ -312,10 +353,21 @@ export function ReframeEditor({
           Modo
           <select value={mode} onChange={(event) => setMode(event.target.value)}>
             <option value="center">Centrado (recorte)</option>
-            <option value="smart">Inteligente (centro de movimiento)</option>
+            <option value="smart">Inteligente (sigue la acción en cada plano)</option>
             <option value="blur">Fondo desenfocado (sin recorte)</option>
             <option value="manual">Manual (con offsets)</option>
           </select>
+        </label>
+        <label>
+          Momento del clip ({at.toFixed(1)} s)
+          <input
+            type="range"
+            min={0}
+            max={duration}
+            step={0.1}
+            value={at}
+            onChange={(event) => setAt(Number(event.target.value))}
+          />
         </label>
         <label>
           Posición horizontal ({Math.round(xOffset)}%)

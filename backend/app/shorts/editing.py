@@ -1,0 +1,303 @@
+"""Edición de un Short: montaje, efectos, subtítulos y ficha de publicación.
+
+Los ajustes viven en ``ShortClipConfig.options_json['edit']``; no hace falta
+migrar la base de datos. Nada de esto modifica el vídeo original.
+"""
+
+from __future__ import annotations
+
+import re
+import time
+from pathlib import Path
+from typing import Any
+
+from sqlalchemy import select
+
+from app.core.errors import AppError
+from app.db.models import (
+    Episode,
+    ShortCandidate,
+    ShortClipConfig,
+    ShortReframe,
+    ShortSubtitle,
+    TranscriptSegment,
+)
+from app.shorts.subtitles import (
+    SubtitleCue,
+    SubtitleStyle,
+    collect_cues_for_window,
+    normalize_cues,
+    render_ass,
+    render_srt,
+    render_vtt,
+    rewrap_cues,
+)
+
+MIN_CLIP_SECONDS = 3.0
+#: YouTube admite Shorts de hasta 3 minutos.
+MAX_CLIP_SECONDS = 180.0
+
+DEFAULT_EDIT: dict[str, Any] = {
+    "hook_text": "",
+    "hook_seconds": 3.0,
+    "speed": 1.0,
+    "volume": 1.0,
+    "normalize_audio": True,
+    "fade_seconds": 0.0,
+    "color": "none",
+}
+
+
+def edit_settings(config: ShortClipConfig | None) -> dict[str, Any]:
+    stored = ((config.options_json or {}).get("edit") or {}) if config else {}
+    return {**DEFAULT_EDIT, **{k: v for k, v in stored.items() if k in DEFAULT_EDIT}}
+
+
+def edited_at(config: ShortClipConfig | None) -> float:
+    return float((config.options_json or {}).get("edited_at") or 0.0) if config else 0.0
+
+
+def mark_edited(config: ShortClipConfig, *, affects_render: bool, **changes: Any) -> None:
+    """Anota la edición (JSON nuevo: SQLAlchemy no detecta cambios internos)."""
+    options = dict(config.options_json or {})
+    options["user_edited"] = True
+    if affects_render:
+        options["edited_at"] = time.time()
+    options.update(changes)
+    config.options_json = options
+
+
+# ---------------------------------------------------------------- subtítulos
+
+
+def cues_from_record(subtitle: ShortSubtitle | None) -> list[SubtitleCue]:
+    payload = ((subtitle.cues_json or {}).get("cues") or []) if subtitle else []
+    return [
+        SubtitleCue(
+            start=float(cue["start"]),
+            end=float(cue["end"]),
+            text=str(cue["text"]),
+            low_confidence=bool(cue.get("low_confidence", False)),
+            fragments=cue.get("fragments") or [],
+        )
+        for cue in payload
+    ]
+
+
+def style_from_record(subtitle: ShortSubtitle | None) -> SubtitleStyle:
+    """Estilo validado; un valor inválido es un error del usuario, no un 500."""
+    known = SubtitleStyle.__dataclass_fields__
+    stored = (subtitle.style_json or {}) if subtitle else {}
+    try:
+        style = SubtitleStyle(**{key: value for key, value in stored.items() if key in known})
+        style.validate()
+    except (TypeError, ValueError) as exc:
+        raise AppError(422, "invalid_subtitle_style", f"Estilo de subtítulos inválido: {exc}") from exc
+    return style
+
+
+def store_cues(subtitle: ShortSubtitle, cues: list[SubtitleCue], *, edited: bool) -> None:
+    subtitle.cues_json = {
+        "edited": edited,
+        "cues": [
+            {
+                "start": round(cue.start, 3),
+                "end": round(cue.end, 3),
+                "text": cue.text,
+                "low_confidence": cue.low_confidence,
+                "fragments": cue.fragments,
+            }
+            for cue in cues
+        ],
+    }
+    subtitle.available = bool(cues)
+    subtitle.low_confidence_count = sum(1 for cue in cues if cue.low_confidence)
+
+
+def write_subtitle_files(subtitle: ShortSubtitle, directory: Path, *, speed: float = 1.0) -> None:
+    """Escribe SRT/VTT/ASS sincronizados con el vídeo FINAL (tras la velocidad)."""
+    cues = cues_from_record(subtitle)
+    if not cues:
+        subtitle.srt_path = subtitle.ass_path = subtitle.vtt_path = None
+        return
+    style = style_from_record(subtitle)
+    timed = [
+        SubtitleCue(cue.start / speed, cue.end / speed, cue.text, cue.low_confidence)
+        for cue in cues
+    ]
+    directory.mkdir(parents=True, exist_ok=True)
+    contents = {
+        "srt": render_srt(timed),
+        "ass": render_ass(timed, style),
+        "vtt": render_vtt(timed),
+    }
+    for extension, content in contents.items():
+        path = directory / f"subtitles.{extension}"
+        path.write_text(content, encoding="utf-8")
+        setattr(subtitle, f"{extension}_path", str(path))
+
+
+def write_burn_file(
+    subtitle: ShortSubtitle | None, edit: dict[str, Any], directory: Path
+) -> Path | None:
+    """ASS que se quema en el render: subtítulos activos + título de gancho."""
+    burn = bool(subtitle and subtitle.available and subtitle.enabled and subtitle.burned_in)
+    cues = cues_from_record(subtitle) if burn else []
+    hook = str(edit.get("hook_text") or "").strip()
+    if not cues and not hook:
+        return None
+    path = directory / "burn.ass"
+    path.write_text(
+        render_ass(
+            cues,
+            style_from_record(subtitle),
+            hook_text=hook,
+            hook_seconds=float(edit["hook_seconds"]) * float(edit["speed"]),
+        ),
+        encoding="utf-8",
+    )
+    return path
+
+
+def set_user_cues(subtitle: ShortSubtitle, items: list[dict], clip_duration: float) -> None:
+    cues: list[SubtitleCue] = []
+    for item in sorted(items, key=lambda entry: entry["start"]):
+        text = str(item["text"]).strip()
+        start = max(0.0, float(item["start"]))
+        end = min(clip_duration, float(item["end"]))
+        if not text:
+            continue
+        if end <= start:
+            raise AppError(
+                422, "invalid_cue", f"El subtítulo «{text[:40]}» termina antes de empezar o queda fuera del clip."
+            )
+        if cues and start < cues[-1].end:
+            cues[-1].end = start
+            if cues[-1].end <= cues[-1].start:
+                raise AppError(422, "invalid_cue", f"El subtítulo «{text[:40]}» se solapa con el anterior.")
+        cues.append(SubtitleCue(start, end, text))
+    store_cues(subtitle, cues, edited=True)
+
+
+def rewrap_record(subtitle: ShortSubtitle) -> None:
+    style = style_from_record(subtitle)
+    edited = bool((subtitle.cues_json or {}).get("edited"))
+    store_cues(
+        subtitle, rewrap_cues(cues_from_record(subtitle), max_chars=style.max_chars_per_line), edited=edited
+    )
+
+
+# ------------------------------------------------------------------- montaje
+
+
+def trim_clip(
+    db,
+    candidate: ShortCandidate,
+    episode: Episode | None,
+    subtitle: ShortSubtitle | None,
+    reframe: ShortReframe | None,
+    *,
+    start: float,
+    end: float,
+) -> bool:
+    """Cambia entrada/salida conservando los subtítulos editados a mano."""
+    start, end = round(float(start), 3), round(float(end), 3)
+    limit = float(episode.duration_seconds or 0.0) if episode else 0.0
+    if start < 0 or (limit and end > limit + 0.05):
+        raise AppError(422, "invalid_trim", "El corte queda fuera de la duración del episodio.")
+    if not MIN_CLIP_SECONDS <= end - start <= MAX_CLIP_SECONDS:
+        raise AppError(
+            422,
+            "invalid_trim",
+            f"El Short debe durar entre {MIN_CLIP_SECONDS:.0f} y {MAX_CLIP_SECONDS:.0f} segundos.",
+        )
+    old_start, old_end = candidate.start_seconds, candidate.end_seconds
+    if abs(start - old_start) < 0.001 and abs(end - old_end) < 0.001:
+        return False
+
+    if subtitle is not None:
+        rows = db.scalars(
+            select(TranscriptSegment)
+            .where(TranscriptSegment.session_id == candidate.session_id)
+            .order_by(TranscriptSegment.start_seconds.asc())
+        ).all()
+        max_chars = style_from_record(subtitle).max_chars_per_line
+
+        def from_transcript(window_start: float, window_end: float) -> list[SubtitleCue]:
+            if window_end - window_start < 0.2:
+                return []
+            found = normalize_cues(
+                collect_cues_for_window(rows, window_start, window_end), max_chars=max_chars
+            )
+            for cue in found:
+                cue.start += window_start - start
+                cue.end += window_start - start
+            return found
+
+        if (subtitle.cues_json or {}).get("edited"):
+            kept: list[SubtitleCue] = []
+            for cue in cues_from_record(subtitle):
+                cue.start = max(0.0, cue.start + old_start - start)
+                cue.end = min(end - start, cue.end + old_start - start)
+                if cue.end - cue.start >= 0.1:
+                    kept.append(cue)
+            # Solo el metraje recién incorporado se rellena con la transcripción.
+            before = from_transcript(start, min(old_start, end))
+            after = from_transcript(max(old_end, start), end)
+            store_cues(subtitle, before + kept + after, edited=True)
+        else:
+            store_cues(subtitle, from_transcript(start, end), edited=False)
+
+    candidate.start_seconds, candidate.end_seconds = start, end
+    candidate.duration_seconds = round(end - start, 3)
+    if reframe is not None and reframe.plan_json:
+        reframe.plan_json = {k: v for k, v in reframe.plan_json.items() if k != "track"}
+    return True
+
+
+# --------------------------------------------------------------- publicación
+
+
+def _display_tag(tag: str) -> str:
+    return " ".join(re.sub(r"\(.*?\)", " ", tag).replace("_", " ").split()).title()
+
+
+def _hashtag(text: str) -> str:
+    return "#" + re.sub(r"[^\w]", "", text)
+
+
+def publish_kit(candidate: ShortCandidate, episode: Episode | None, hook_text: str = "") -> dict:
+    """Título, descripción y hashtags sugeridos a partir del análisis local."""
+    from app.analysis.prompts import get_category
+
+    summary = candidate.category_summary_json or {}
+    characters = [_display_tag(name) for name, _ in (summary.get("characters") or [])[:3]]
+    characters = [name for name in dict.fromkeys(characters) if name]
+    labels = [
+        category.label_es
+        for name, _ in (summary.get("categories") or [])[:2]
+        if (category := get_category(name)) is not None
+    ]
+    series = episode.title if episode else ""
+    automatic = re.match(r"^Candidato \d+:", candidate.title or "")
+    headline = hook_text.strip() or ("" if automatic else (candidate.title or "").strip())
+    if not headline:
+        moment = labels[0] if labels else "Momento destacado"
+        headline = f"{characters[0]}: {moment}" if characters else moment
+    suffix = f" | {series}" if series and series.lower() not in headline.lower() else ""
+    title = f"{headline}{suffix}"
+    if len(title) > 90:
+        title = headline[:90].rstrip()
+    hashtags = list(
+        dict.fromkeys(["#Shorts", "#anime", *[_hashtag(name) for name in characters if len(_hashtag(name)) > 1]])
+    )[:6]
+    lines = [headline]
+    if series:
+        lines.append(f"Episodio: {series}")
+    if characters:
+        lines.append(f"Personajes: {', '.join(characters)}")
+    return {
+        "title": title,
+        "description": "\n".join([*lines, "", " ".join(hashtags)]),
+        "hashtags": hashtags,
+    }

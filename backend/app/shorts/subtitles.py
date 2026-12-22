@@ -14,10 +14,15 @@ Reglas del proyecto:
 
 from __future__ import annotations
 
+import re
+import textwrap
 from dataclasses import dataclass, field
 
 MAX_LINES = 2
 DEFAULT_CHARS_PER_LINE = 34
+
+_FONT_PATTERN = re.compile(r"[\w .\-]{1,60}")
+_COLOUR_PATTERN = re.compile(r"&H[0-9A-Fa-f]{8}")
 MAX_CUE_SECONDS = 5.0
 MIN_CUE_SECONDS = 0.9
 
@@ -43,6 +48,11 @@ class SubtitleStyle:
     max_lines: int = MAX_LINES
 
     def validate(self) -> None:
+        if not _FONT_PATTERN.fullmatch(str(self.font_name)):
+            raise ValueError("nombre de fuente no válido.")
+        for colour in (self.primary_colour, self.outline_colour, self.shadow_colour, self.back_colour):
+            if not _COLOUR_PATTERN.fullmatch(str(colour)):
+                raise ValueError(f"color ASS inválido: {colour}")
         if not 1 <= int(self.alignment) <= 9:
             raise ValueError("alignment ASS inválido (1-9).")
         if self.border_style not in (1, 3):
@@ -124,8 +134,6 @@ def _split_text(text: str, max_chars: int, max_lines: int) -> list[str]:
     if len(text) <= max_chars * max_lines:
         return [text]
     pieces: list[str] = []
-    import re
-
     sentences = re.split(r"(?<=[.!?…。！？])\s+", text)
     buffer = ""
     for sentence in sentences:
@@ -182,52 +190,50 @@ def normalize_cues(cues: list[SubtitleCue], *, max_chars: int = DEFAULT_CHARS_PE
             )
         )
 
+    return _resolve_overlaps(_paginate(merged, max_chars))
+
+
+def rewrap_cues(cues: list[SubtitleCue], *, max_chars: int) -> list[SubtitleCue]:
+    """Reparte de nuevo las líneas (cambio de ancho) sin fusionar carteles."""
+    for cue in cues:
+        cue.text = " ".join(cue.text.split())
+    return _resolve_overlaps(_paginate(cues, max_chars))
+
+
+def _paginate(cues: list[SubtitleCue], max_chars: int) -> list[SubtitleCue]:
+    """Reparte cada cartel en páginas de ``MAX_LINES`` líneas sin perder texto."""
     final: list[SubtitleCue] = []
-    for cue in merged:
-        pages = _split_text(cue.text, max_chars, MAX_LINES)
-        if len(pages) <= 1:
-            final.append(_wrap_lines(cue, max_chars))
+    for cue in cues:
+        manual = cue.text.split("\n")
+        if 1 < len(manual) <= MAX_LINES and all(len(line) <= max_chars for line in manual):
+            final.append(cue)  # saltos de línea puestos a mano: se respetan
             continue
+        pages: list[str] = []
+        for piece in _split_text(cue.text, max_chars, MAX_LINES):
+            lines = _wrap(piece, max_chars)
+            pages += ["\n".join(lines[i : i + MAX_LINES]) for i in range(0, len(lines), MAX_LINES)]
         total_chars = sum(len(page) for page in pages) or 1
-        cursor = cue.start
         span = cue.end - cue.start
-        for order, page in enumerate(pages):
-            share = max(0.4, span * (len(page) / total_chars))
-            start = cursor
-            end = cue.end if order == len(pages) - 1 else min(cue.end, cursor + share)
+        shown = 0
+        for page in pages:
+            start = cue.start + span * shown / total_chars
+            shown += len(page)
             final.append(
                 SubtitleCue(
                     start=round(start, 3),
-                    end=round(end, 3),
+                    end=round(cue.start + span * shown / total_chars, 3),
                     text=page,
                     low_confidence=cue.low_confidence,
                     fragments=list(cue.fragments),
                 )
             )
-            cursor = end
-    return _resolve_overlaps(final)
+    return final
 
 
-def _wrap_lines(cue: SubtitleCue, max_chars: int) -> SubtitleCue:
-    lines: list[str] = []
-    # Respeta saltos de línea ya presentes (p. ej. pistas generadas a mano).
-    for paragraph in cue.text.split("\n"):
-        current = ""
-        for word in paragraph.split():
-            candidate = f"{current} {word}".strip()
-            if len(candidate) <= max_chars or not current:
-                current = candidate
-            else:
-                lines.append(current)
-                current = word
-        if current:
-            lines.append(current)
-    if len(lines) > MAX_LINES:
-        text = " ".join(lines)
-        lines = [text[: max_chars], text[max_chars:]]
-        lines[1] = " ".join(lines[1].split()[: max(1, len(lines[1].split()) - 1)])
-    cue.text = "\n".join(lines)
-    return cue
+def _wrap(text: str, max_chars: int) -> list[str]:
+    # El japonés/chino no separa palabras: solo ahí se parte por caracteres.
+    has_cjk = bool(re.search(r"[\u3040-\u30ff\u4e00-\u9fff]", text))
+    return textwrap.wrap(text, max_chars, break_long_words=has_cjk, break_on_hyphens=False)
 
 
 def _resolve_overlaps(cues: list[SubtitleCue]) -> list[SubtitleCue]:
@@ -301,13 +307,27 @@ _ASS_HEADER = (
     "BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
     "Style: AniVerse,{font},{size},{primary},&H000000FF,{outline_c},{back_c},{bold},0,0,0,"
     "100,100,0,0,{border_style},{outline},{shadow},{alignment},{margin_h},{margin_h},{margin_v},1\n"
+    "Style: Hook,{font},92,&H00FFFFFF,&H000000FF,&H00000000,&H60000000,-1,0,0,0,"
+    "100,100,0,0,1,6,2,8,70,70,260,1\n"
     "\n"
     "[Events]\n"
     "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
 )
 
 
-def render_ass(cues: list[SubtitleCue], style: SubtitleStyle | None = None) -> str:
+def _ass_text(text: str) -> str:
+    """Texto literal: neutraliza las etiquetas y escapes propios de ASS."""
+    clean = text.replace("\\", "/").replace("{", "(").replace("}", ")")
+    return clean.replace("\r", "").replace("\n", "\\N")
+
+
+def render_ass(
+    cues: list[SubtitleCue],
+    style: SubtitleStyle | None = None,
+    *,
+    hook_text: str = "",
+    hook_seconds: float = 3.0,
+) -> str:
     """ASS con estilo configurable (PlayRes 1080×1920)."""
     style = style or SubtitleStyle()
     style.validate()
@@ -327,11 +347,16 @@ def render_ass(cues: list[SubtitleCue], style: SubtitleStyle | None = None) -> s
     )
     lines: list[str] = []
     for cue in cues:
-        text = cue.text.replace("\n", "\\N")
+        text = _ass_text(cue.text)
         if cue.low_confidence:
             text = f"{{\\i1}}{text}{{\\i0}}"
         lines.append(
             f"Dialogue: 0,{_ass_time(cue.start)},{_ass_time(cue.end)},AniVerse,,0,0,0,,{text}"
+        )
+    if hook_text.strip():
+        lines.append(
+            f"Dialogue: 1,{_ass_time(0)},{_ass_time(hook_seconds)},Hook,,0,0,0,,"
+            f"{{\\fad(150,250)}}{_ass_text(hook_text.strip())}"
         )
     return header + "\n".join(lines) + "\n"
 

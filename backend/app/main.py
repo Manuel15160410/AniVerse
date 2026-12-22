@@ -23,7 +23,9 @@ from app.core.errors import install_exception_handlers
 from app.db.database import create_engine_for, init_db, make_session_factory
 from app.logging_config import configure_logging
 from app.services.import_service import JOB_TYPE, run_import_job
+from app.services.library_service import recover_interrupted_work
 from app.services.task_manager import TaskManager, fail_orphaned_tasks
+from app.shorts.auto import AUTO_JOB_TYPE, run_auto_shorts
 from app.shorts.service import (
     BUILD_JOB_TYPE,
     DOWNLOAD_LLM_JOB_TYPE,
@@ -54,6 +56,7 @@ async def lifespan(app: FastAPI):
         default_shorts_config(db)
 
     orphans = fail_orphaned_tasks(app.state.session_factory)
+    recover_interrupted_work(app.state.session_factory)
     if orphans:
         logger.warning("Tareas huérfanas de un proceso anterior marcadas como fallidas: %d", orphans)
 
@@ -62,6 +65,7 @@ async def lifespan(app: FastAPI):
     app.state.task_manager.register_job_type(BUILD_JOB_TYPE, run_build_shorts)
     app.state.task_manager.register_job_type(PREVIEW_JOB_TYPE, run_preview_render)
     app.state.task_manager.register_job_type(EXPORT_JOB_TYPE, run_export_render)
+    app.state.task_manager.register_job_type(AUTO_JOB_TYPE, run_auto_shorts)
     app.state.task_manager.register_job_type(DOWNLOAD_LLM_JOB_TYPE, run_download_llm_model)
 
     async def run_download_model_job(context):

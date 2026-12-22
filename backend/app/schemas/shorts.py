@@ -7,6 +7,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+# "ready_to_export" significa «ya exportado» (nombre histórico en la base).
 SHORT_STATUSES = ("candidate", "preview_pending", "preview_ready", "ready_to_export", "error")
 
 
@@ -41,6 +42,19 @@ class ShortBuildRequest(BaseModel):
     weights: dict[str, float] | None = None
 
 
+class AutoShortsRequest(BaseModel):
+    """Modo automático: analizar, elegir los mejores momentos y exportarlos."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    duration_preset: Literal["corto", "medio", "estandar", "largo", "extendido"] | None = None
+    top_n: int = Field(default=3, ge=1, le=12)
+    min_seconds: float | None = Field(default=None, ge=5, le=120)
+    max_seconds: float | None = Field(default=None, ge=10, le=180)
+    use_llm: bool | None = None
+    language: str | None = Field(default=None, max_length=10)
+
+
 class ShortBuildAccepted(BaseModel):
     task: dict
 
@@ -68,6 +82,12 @@ class ShortCandidateRead(BaseModel):
     scene_count: int = 0
     has_preview_video: bool = False
     has_export_video: bool = False
+    #: Cambian con cada render (evitan que el reproductor use un vídeo viejo).
+    preview_version: int = 0
+    export_version: int = 0
+    #: Hay ediciones posteriores al último render.
+    preview_outdated: bool = False
+    export_outdated: bool = False
     subtitles_available: bool = False
     subtitle_language: str | None = None
     subtitle_note: str | None = None
@@ -157,6 +177,7 @@ class ShortSubtitleRead(BaseModel):
     low_confidence_count: int
     note: str | None = None
     style: dict | None = None
+    cues: list[dict] = []
 
 
 class ShortReframeRead(BaseModel):
@@ -170,6 +191,12 @@ class ShortReframeRead(BaseModel):
     plan: dict | None = None
 
 
+class PublishKitRead(BaseModel):
+    title: str
+    description: str
+    hashtags: list[str]
+
+
 class ShortDetailRead(BaseModel):
     candidate: ShortCandidateRead
     config: dict | None = None
@@ -179,6 +206,20 @@ class ShortDetailRead(BaseModel):
     cut_points: list[ShortCutPointRead] = []
     renders: list[ShortRenderRead] = []
     exports: list[ShortExportRead] = []
+    edit: dict = {}
+    episode_duration: float | None = None
+    source_available: bool = False
+    publish: PublishKitRead | None = None
+
+
+class CueInput(BaseModel):
+    """Subtítulo editado (segundos relativos al inicio del clip)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    start: float = Field(ge=0, allow_inf_nan=False)
+    end: float = Field(ge=0, allow_inf_nan=False)
+    text: str = Field(max_length=300)
 
 
 class ShortUpdateRequest(BaseModel):
@@ -190,6 +231,16 @@ class ShortUpdateRequest(BaseModel):
     favorite: bool | None = None
     notes: str | None = Field(default=None, max_length=2000)
     fps: float | None = Field(default=None, ge=12, le=60)
+    start_seconds: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    end_seconds: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    cues: list[CueInput] | None = Field(default=None, max_length=400)
+    hook_text: str | None = Field(default=None, max_length=120)
+    hook_seconds: float | None = Field(default=None, ge=1, le=10)
+    speed: float | None = Field(default=None, ge=0.5, le=2)
+    volume: float | None = Field(default=None, ge=0, le=2)
+    normalize_audio: bool | None = None
+    fade_seconds: float | None = Field(default=None, ge=0, le=2)
+    color: Literal["none", "vivid", "cinematic"] | None = None
     subtitle_enabled: bool | None = None
     subtitle_burned_in: bool | None = None
     subtitle_style: dict[str, Any] | None = None

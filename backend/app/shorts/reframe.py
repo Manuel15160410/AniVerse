@@ -6,9 +6,8 @@ recorte exactos, más la cadena de filtros FFmpeg equivalente.
 
 Modos:
 - ``center``: recorte centrado horizontal.
-- ``smart``: el centro horizontal se fija por clip (centro de masa del
-  movimiento — aproximación honesta; el seguimiento de rostros llega en la
-  Fase 5).
+- ``smart``: el centro horizontal se fija POR PLANO según dónde se concentra el
+  movimiento (``tracking.py``); el encuadre solo salta en los cambios de plano.
 - ``blur``: contenido completo encajado + fondo desenfocado que llena 9:16.
 - ``manual``: como center/smart pero con offsets del usuario (-100..100 % del
   margen horizontal/vertical).
@@ -18,7 +17,7 @@ Nunca se recorta automáticamente si el modo ``blur`` protege la composición.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 EXPORT_WIDTH = 1080
 EXPORT_HEIGHT = 1920
@@ -46,6 +45,8 @@ class ReframePlan:
     crop_width: int = 0
     crop_height: int = 0
     smart_center: float | None = None  # 0..1 dentro del fotograma fuente
+    #: Modo smart: (segundo de inicio del plano, crop_x) en orden temporal.
+    crop_track: list[tuple[float, int]] = field(default_factory=list)
 
     def validate(self) -> None:
         if self.mode not in REFRAME_MODES:
@@ -84,6 +85,7 @@ def compute_plan(
     x_offset: float = 0.0,
     y_offset: float = 0.0,
     smart_center: float | None = None,
+    track: list[tuple[float, float]] | None = None,
 ) -> ReframePlan:
     """Calcula el plan completo (escala + recorte) para llegar a dst WxH."""
     plan = ReframePlan(
@@ -105,68 +107,83 @@ def compute_plan(
     slack_x = max(0, plan.scale_width - plan.dst_width)
     slack_y = max(0, plan.scale_height - plan.dst_height)
 
-    if mode in ("center", "manual"):
-        base_x = slack_x / 2
-    elif mode == "smart":
-        center = 0.5 if smart_center is None else min(1.0, max(0.0, float(smart_center)))
-        base_x = (plan.scale_width * center) - plan.dst_width / 2
-    else:  # blur: sin recorte real
-        base_x = 0.0
+    def crop_x_for(center: float | None) -> int:
+        if center is None:
+            base_x = slack_x / 2
+        else:
+            base_x = plan.scale_width * min(1.0, max(0.0, float(center))) - plan.dst_width / 2
+        x = base_x + (slack_x / 2) * (plan.x_offset / 100.0)
+        return int(round(min(max(0.0, x), slack_x)))
 
-    x = base_x + (slack_x / 2) * (plan.x_offset / 100.0) if mode != "smart" else base_x + (slack_x / 2) * (plan.x_offset / 100.0)
-    x = min(max(0.0, x), slack_x)
     y = (slack_y / 2) + (slack_y / 2) * (plan.y_offset / 100.0)
     y = min(max(0.0, y), slack_y)
 
-    plan.crop_x = int(round(x))
+    if mode == "smart":
+        plan.crop_track = [(float(start), crop_x_for(center)) for start, center in track or []]
+        plan.crop_x = plan.crop_track[0][1] if plan.crop_track else crop_x_for(smart_center)
+    elif mode == "blur":  # sin recorte real
+        plan.crop_x = 0
+    else:
+        plan.crop_x = crop_x_for(None)
     plan.crop_y = int(round(y))
     plan.crop_width = plan.dst_width
     plan.crop_height = plan.dst_height
     return plan
 
 
-def motion_center_of_mass(
-    motion_samples: list[tuple[float, float]],
-    clip_start: float,
-    clip_end: float,
-) -> float | None:
-    """Centro temporal de masa del movimiento → posición horizontal relativa.
-
-    En la Fase 3 el movimiento se mide por fotograma completo (sin posición
-    horizontal), así que el modo ``smart`` de esta fase usa el centro de masa
-    TEMPORAL como estimación conservadora (0,5 si no hay datos).
-    """
-    values = [(ts, value) for ts, value in motion_samples if clip_start <= ts <= clip_end]
-    if not values:
-        return None
-    total = sum(value for _, value in values)
-    if total <= 0:
-        return None
-    weighted = sum((ts - clip_start) * value for ts, value in values)
-    return min(1.0, max(0.0, weighted / (total * max(0.001, clip_end - clip_start))))
-
-
 def _escape_filter_path(path: str) -> str:
     """Escapa una ruta de Windows para un filtro FFmpeg (ass=...)."""
     normalized = path.replace("\\", "/")
     normalized = normalized.replace(":", "\\:")
-    return normalized.replace("'", "\\'")
+    # Dentro de comillas simples no hay escapes: cerrar, escapar y reabrir.
+    return normalized.replace("'", "'\\\\\\''")
 
 
-def video_filter_chain(plan: ReframePlan, *, subtitles_path: str | None = None) -> str:
+def _crop_x_expression(plan: ReframePlan) -> str:
+    """``x`` del filtro crop: constante, o escalonada en cada cambio de plano."""
+    if len(plan.crop_track) < 2:
+        return str(plan.crop_x)
+    terms = [str(plan.crop_track[0][1])]
+    for (_, previous), (start, current) in zip(plan.crop_track, plan.crop_track[1:]):
+        terms.append(f"{current - previous:+d}*gte(t,{start:.3f})")
+    return "'" + "".join(terms) + "'"
+
+
+def _finishing_filters(
+    subtitles_path: str | None, color: str | None, extra_filters: list[str] | None
+) -> str:
+    """Color → subtítulos (para no teñirlos) → velocidad y fundidos."""
+    filters = ["setsar=1"]
+    if color:
+        filters.append(color)
+    if subtitles_path:
+        filters.append(f"ass='{_escape_filter_path(subtitles_path)}'")
+    return ",".join([*filters, *(extra_filters or [])])
+
+
+def video_filter_chain(
+    plan: ReframePlan,
+    *,
+    subtitles_path: str | None = None,
+    color: str | None = None,
+    extra_filters: list[str] | None = None,
+) -> str:
     """Cadena ``-vf`` para los modos center/smart/manual."""
     plan.validate()
     chain = (
         f"scale={plan.scale_width}:{plan.scale_height},"
-        f"crop={plan.crop_width}:{plan.crop_height}:{plan.crop_x}:{plan.crop_y},"
-        "setsar=1"
+        f"crop={plan.crop_width}:{plan.crop_height}:{_crop_x_expression(plan)}:{plan.crop_y},"
     )
-    if subtitles_path:
-        chain += f",ass='{_escape_filter_path(subtitles_path)}'"
-    return chain
+    return chain + _finishing_filters(subtitles_path, color, extra_filters)
 
 
-def blur_filter_complex(plan: ReframePlan, *, subtitles_path: str | None = None) -> str:
+def blur_filter_complex(
+    plan: ReframePlan,
+    *,
+    subtitles_path: str | None = None,
+    color: str | None = None,
+    extra_filters: list[str] | None = None,
+) -> str:
     """``-filter_complex`` para el modo blur (encajar + fondo desenfocado)."""
     plan.validate()
     blur_radius = max(6, int(plan.dst_width * 0.03))
@@ -176,20 +193,20 @@ def blur_filter_complex(plan: ReframePlan, *, subtitles_path: str | None = None)
         f"crop={plan.dst_width}:{plan.dst_height},"
         f"boxblur=luma_radius={blur_radius}:luma_power=2[bgout];"
         f"[fg]scale={plan.dst_width}:{plan.dst_height}:force_original_aspect_ratio=decrease[fgout];"
-        f"[bgout][fgout]overlay=(W-w)/2:(H-h)/2,setsar=1[out]"
+        f"[bgout][fgout]overlay=(W-w)/2:(H-h)/2,"
     )
-    if subtitles_path:
-        base = base.replace(
-            "setsar=1[out]",
-            f"setsar=1,ass='{_escape_filter_path(subtitles_path)}'[out]",
-        )
-    return base
+    return base + _finishing_filters(subtitles_path, color, extra_filters) + "[out]"
 
 
 def build_render_filter(
-    plan: ReframePlan, *, subtitles_path: str | None = None
+    plan: ReframePlan,
+    *,
+    subtitles_path: str | None = None,
+    color: str | None = None,
+    extra_filters: list[str] | None = None,
 ) -> tuple[str | None, str | None]:
     """Devuelve (vf, filter_complex) según el modo (exactamente uno es None)."""
+    options = {"subtitles_path": subtitles_path, "color": color, "extra_filters": extra_filters}
     if plan.mode == "blur":
-        return None, blur_filter_complex(plan, subtitles_path=subtitles_path)
-    return video_filter_chain(plan, subtitles_path=subtitles_path), None
+        return None, blur_filter_complex(plan, **options)
+    return video_filter_chain(plan, **options), None

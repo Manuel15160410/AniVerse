@@ -2,6 +2,7 @@
 
 Contrato:
 - POST /episodes/{id}/shorts/build      → 202 tarea build_shorts
+- POST /episodes/{id}/auto-shorts       → 202 tarea auto_shorts (todo en uno)
 - GET  /episodes/{id}/shorts            → candidatos del episodio
 - GET  /shorts                          → biblioteca global (Mis Shorts)
 - GET  /shorts/{id}                     → detalle completo
@@ -16,6 +17,9 @@ Contrato:
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
+import json
 import re
 import shutil
 from pathlib import Path
@@ -39,10 +43,10 @@ from app.db.models import (
     ShortSceneLink,
     ShortSubtitle,
     ShortReframe,
-    ShortsConfig,
     new_uuid,
 )
 from app.schemas.shorts import (
+    AutoShortsRequest,
     LlmStatusRead,
     ShortActionAccepted,
     ShortBuildAccepted,
@@ -58,9 +62,24 @@ from app.schemas.shorts import (
     ShortsConfigUpdate,
     ShortUpdateRequest,
 )
+from app.services.library_service import delete_shorts, ensure_not_busy
 from app.services.task_manager import TaskManager
 from app.shorts import ollama_client
-from app.shorts.reframe import compute_plan
+from app.shorts.auto import AUTO_JOB_TYPE
+from app.shorts.editing import (
+    DEFAULT_EDIT,
+    cues_from_record,
+    edit_settings,
+    edited_at,
+    mark_edited,
+    publish_kit,
+    rewrap_record,
+    set_user_cues,
+    style_from_record,
+    trim_clip,
+    write_subtitle_files,
+)
+from app.shorts.reframe import REFRAME_MODES, compute_plan
 from app.shorts.render import RenderError, RenderRequest, run_frame_preview
 from app.shorts.service import (
     BUILD_JOB_TYPE,
@@ -69,12 +88,16 @@ from app.shorts.service import (
     PREVIEW_JOB_TYPE,
     _candidate_dir,
     default_shorts_config,
+    ensure_track,
 )
-from app.shorts.subtitles import SubtitleCue, SubtitleStyle, describe_language, render_ass, render_srt, render_vtt
+from app.shorts.subtitles import describe_language
+from app.shorts.tracking import center_at
 
 router = APIRouter(tags=["shorts"])
 
 _RANGE_PATTERN = re.compile(r"bytes=(\d*)-(\d*)$")
+_MAX_RANGE_BYTES = 4 * 1024 * 1024
+_MAX_FRAME_PREVIEWS = 40
 
 
 # ------------------------------------------------------------------ helpers
@@ -92,23 +115,37 @@ def _candidate_read(db: Session, candidate: ShortCandidate, settings: Settings) 
         db.scalar(select(func.count()).select_from(ShortSceneLink).where(ShortSceneLink.candidate_id == candidate.id))
         or 0
     )
-    directory = _candidate_dir(settings, candidate.id)
-    preview_path = directory / "preview.mp4"
-    export_path = directory / "export.mp4"
+    directory = settings.shorts_dir / candidate.id
+    config = db.scalar(select(ShortClipConfig).where(ShortClipConfig.candidate_id == candidate.id))
+    changed_at = edited_at(config)
+    preview_time = _modified_at(directory / "preview.mp4")
+    export_time = _modified_at(directory / "export.mp4")
     subtitle = db.scalar(select(ShortSubtitle).where(ShortSubtitle.candidate_id == candidate.id))
     reframe = db.scalar(select(ShortReframe).where(ShortReframe.candidate_id == candidate.id))
     language_info = (
         describe_language(subtitle.language, subtitle.language_probability) if subtitle else None
     )
-    return ShortCandidateRead.from_model(
+    result = ShortCandidateRead.from_model(
         candidate,
         scene_count=scene_count,
-        has_preview=preview_path.is_file(),
-        has_export=export_path.is_file(),
+        has_preview=preview_time is not None,
+        has_export=export_time is not None,
         subtitle=subtitle,
         reframe=reframe,
         subtitle_note=language_info.get("note") if language_info else None,
     )
+    result.preview_version = int((preview_time or 0) * 1000)
+    result.export_version = int((export_time or 0) * 1000)
+    result.preview_outdated = preview_time is not None and preview_time < changed_at
+    result.export_outdated = export_time is not None and export_time < changed_at
+    return result
+
+
+def _modified_at(path: Path) -> float | None:
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return None
 
 
 def _video_response(settings: Settings, path: Path, request_headers: dict, media_type: str = "video/mp4") -> Response:
@@ -121,9 +158,15 @@ def _video_response(settings: Settings, path: Path, request_headers: dict, media
         match = _RANGE_PATTERN.match(range_header.strip())
         if match:
             start_raw, end_raw = match.groups()
-            start = int(start_raw) if start_raw else 0
-            end = int(end_raw) if end_raw else file_size - 1
-            end = min(end, file_size - 1)
+            if start_raw:
+                start = int(start_raw)
+                end = min(int(end_raw) if end_raw else file_size - 1, file_size - 1)
+            else:  # "bytes=-N": los últimos N bytes
+                start = max(0, file_size - int(end_raw or 0))
+                end = file_size - 1
+            # Trozos acotados: ni se carga el vídeo entero en RAM ni queda el
+            # archivo abierto (en Windows impediría reemplazarlo al renderizar).
+            end = min(end, start + _MAX_RANGE_BYTES - 1)
             if start >= file_size or start > end:
                 return Response(
                     status_code=416,
@@ -180,6 +223,31 @@ async def build_shorts(
         episode_id=episode_id,
     )
     return ShortBuildAccepted(task=task)
+
+
+@router.post("/episodes/{episode_id}/auto-shorts", status_code=202, response_model=ShortActionAccepted)
+async def auto_shorts(
+    episode_id: str,
+    payload: AutoShortsRequest,
+    db: Session = Depends(get_db),
+    manager: TaskManager = Depends(get_task_manager),
+) -> ShortActionAccepted:
+    """Todo en uno: analiza (si falta), elige los mejores momentos y los exporta.
+
+    Se acepta también con la importación en curso: la cola es secuencial y la
+    tarea comprueba al empezar que el episodio esté listo.
+    """
+    episode = db.get(Episode, episode_id)
+    if episode is None:
+        raise AppError(404, "episode_not_found", "El episodio no existe.")
+    if episode.status == "error":
+        raise AppError(409, "episode_not_ready", episode.error_message or "La importación del episodio falló.")
+    task = await manager.submit(
+        AUTO_JOB_TYPE,
+        {"episode_id": episode_id, "options": payload.model_dump(exclude_none=True)},
+        episode_id=episode_id,
+    )
+    return ShortActionAccepted(task=task)
 
 
 @router.get("/episodes/{episode_id}/shorts", response_model=ShortCandidatePage)
@@ -378,6 +446,10 @@ def get_short(candidate_id: str, request: Request, db: Session = Depends(get_db)
             low_confidence_count=int(subtitle.low_confidence_count),
             note=info.get("note"),
             style=subtitle.style_json,
+            cues=[
+                {"start": cue.start, "end": cue.end, "text": cue.text, "low_confidence": cue.low_confidence}
+                for cue in cues_from_record(subtitle)
+            ],
         )
     reframe_read = (
         ShortReframeRead(
@@ -393,6 +465,8 @@ def get_short(candidate_id: str, request: Request, db: Session = Depends(get_db)
         if reframe is not None
         else None
     )
+    edit = edit_settings(config)
+    episode = db.get(Episode, candidate.episode_id)
     return ShortDetailRead(
         candidate=_candidate_read(db, candidate, settings),
         config={
@@ -411,6 +485,10 @@ def get_short(candidate_id: str, request: Request, db: Session = Depends(get_db)
         cut_points=cut_points,
         renders=renders,
         exports=exports,
+        edit=edit,
+        episode_duration=episode.duration_seconds if episode else None,
+        source_available=episode is not None and Path(episode.original_path).is_file(),
+        publish=publish_kit(candidate, episode, edit["hook_text"]),
     )
 
 
@@ -449,51 +527,61 @@ def update_short(
         config.duration_preset = "personalizado"
 
     subtitle = db.scalar(select(ShortSubtitle).where(ShortSubtitle.candidate_id == candidate_id))
-    style_changed = False
+    reframe = db.scalar(select(ShortReframe).where(ShortReframe.candidate_id == candidate_id))
+
+    edit = edit_settings(config)
+    edit.update({key: data[key] for key in DEFAULT_EDIT if key in data})
+
+    if "start_seconds" in data or "end_seconds" in data:
+        trim_clip(
+            db,
+            candidate,
+            db.get(Episode, candidate.episode_id),
+            subtitle,
+            reframe,
+            start=data.get("start_seconds", candidate.start_seconds),
+            end=data.get("end_seconds", candidate.end_seconds),
+        )
+
     if subtitle is not None:
         if "subtitle_enabled" in data:
-            subtitle.enabled = bool(data["subtitle_enabled"])
+            subtitle.enabled = data["subtitle_enabled"]
         if "subtitle_burned_in" in data:
-            subtitle.burned_in = bool(data["subtitle_burned_in"])
+            subtitle.burned_in = data["subtitle_burned_in"]
         if "subtitle_style" in data:
+            previous_style = subtitle.style_json or {}
             allowed = {
                 "font_name", "font_size", "bold", "primary_colour", "outline_colour",
                 "back_colour", "outline", "shadow", "border_style", "alignment",
                 "margin_v", "margin_h", "max_chars_per_line", "max_lines",
             }
-            current = dict(subtitle.style_json or {})
-            for key, value in (data["subtitle_style"] or {}).items():
-                if key in allowed:
-                    current[key] = value
-                    style_changed = True
-            subtitle.style_json = current
+            subtitle.style_json = {
+                **previous_style,
+                **{key: value for key, value in data["subtitle_style"].items() if key in allowed},
+            }
+            style_from_record(subtitle)  # 422 si algún valor no es válido
+            if subtitle.style_json.get("max_chars_per_line") != previous_style.get("max_chars_per_line"):
+                rewrap_record(subtitle)
+        if "cues" in data:
+            set_user_cues(subtitle, data["cues"], candidate.duration_seconds)
 
-    reframe = db.scalar(select(ShortReframe).where(ShortReframe.candidate_id == candidate_id))
     if reframe is not None:
         if "reframe_mode" in data:
             reframe.mode = data["reframe_mode"]
             reframe.blur_background = data["reframe_mode"] == "blur"
         if "x_offset" in data:
-            reframe.x_offset = float(data["x_offset"])
+            reframe.x_offset = data["x_offset"]
         if "y_offset" in data:
-            reframe.y_offset = float(data["y_offset"])
+            reframe.y_offset = data["y_offset"]
 
-    # Regenerar archivos de subtítulos si cambió el estilo.
-    if subtitle is not None and style_changed and subtitle.available and subtitle.ass_path:
-        directory = Path(subtitle.ass_path).parent
-        style = SubtitleStyle(**{k: v for k, v in (subtitle.style_json or {}).items()})
-        cues_payload = (subtitle.cues_json or {}).get("cues") or []
-        cues = [
-            SubtitleCue(
-                start=cue["start"], end=cue["end"], text=cue["text"],
-                low_confidence=bool(cue.get("low_confidence", False)),
-                fragments=cue.get("fragments") or [],
-            )
-            for cue in cues_payload
-        ]
-        (directory / "subtitles.srt").write_text(render_srt(cues), encoding="utf-8")
-        (directory / "subtitles.ass").write_text(render_ass(cues, style), encoding="utf-8")
-        (directory / "subtitles.vtt").write_text(render_vtt(cues), encoding="utf-8")
+    content_fields = set(data) - {"favorite"}
+    render_fields = content_fields - {"title", "notes", "target_seconds", "min_seconds", "max_seconds"}
+    if content_fields:
+        mark_edited(config, affects_render=bool(render_fields), edit=edit)
+    if subtitle is not None and render_fields:
+        write_subtitle_files(
+            subtitle, _candidate_dir(request.app.state.settings, candidate_id), speed=float(edit["speed"])
+        )
 
     db.commit()
     return _candidate_read(db, candidate, request.app.state.settings)
@@ -506,12 +594,12 @@ def delete_short(
     db: Session = Depends(get_db),
 ) -> Response:
     """Elimina el candidato y SUS archivos generados (nunca el vídeo fuente)."""
-    candidate = _get_candidate_or_404(db, candidate_id)
-    directory = _candidate_dir(request.app.state.settings, candidate_id)
-    db.delete(candidate)
+    _get_candidate_or_404(db, candidate_id)
+    ensure_not_busy(db, candidate_id=candidate_id)
+    directories = delete_shorts(db, request.app.state.settings, [candidate_id])
     db.commit()
     # Borrado de archivos generados tras confirmar la transacción.
-    if directory.is_dir():
+    for directory in directories:
         shutil.rmtree(directory, ignore_errors=True)
     return Response(status_code=204)
 
@@ -558,11 +646,15 @@ def get_short_video(
     request: Request,
     db: Session = Depends(get_db),
     kind: str = "preview",
+    download: bool = False,
 ) -> Response:
     candidate = _get_candidate_or_404(db, candidate_id)
     settings: Settings = request.app.state.settings
     name = "export.mp4" if kind == "export" else "preview.mp4"
-    path = _candidate_dir(settings, candidate_id) / name
+    path = settings.shorts_dir / candidate_id / name
+    if download and path.is_file():
+        stem = re.sub(r"[^\w \-]+", "", candidate.title).strip()[:80] or "short"
+        return FileResponse(path, media_type="video/mp4", filename=f"{stem}.mp4")
     return _video_response(settings, path, dict(request.headers))
 
 
@@ -586,45 +678,72 @@ async def get_frame_preview(
     mode: str | None = None,
     x_offset: float | None = None,
     y_offset: float | None = None,
+    at: float | None = None,
 ) -> Response:
-    """JPEG de UN fotograma con el encuadre pedido (vista previa del recorte)."""
+    """JPEG real del encuadre en el segundo ``at`` del clip (por defecto, la mitad)."""
     candidate = _get_candidate_or_404(db, candidate_id)
     settings: Settings = request.app.state.settings
+    if mode is not None and mode not in REFRAME_MODES:
+        raise AppError(422, "invalid_reframe_mode", f"Modo de encuadre desconocido: {mode}")
     episode = db.get(Episode, candidate.episode_id)
     if episode is None or not Path(episode.original_path).is_file():
         raise AppError(409, "source_missing", "El archivo del episodio no está disponible.")
     reframe = db.scalar(select(ShortReframe).where(ShortReframe.candidate_id == candidate_id))
     if reframe is None:
         raise AppError(404, "reframe_missing", "El candidato no tiene configuración de reencuadre.")
-    plan = compute_plan(
-        reframe.src_width or episode.width or 640,
-        reframe.src_height or episode.height or 360,
-        dst_width=720,
-        dst_height=1280,
-        mode=mode or reframe.mode,
-        x_offset=reframe.x_offset if x_offset is None else x_offset,
-        y_offset=reframe.y_offset if y_offset is None else y_offset,
-        smart_center=reframe.smart_center,
-    )
-    render_request = RenderRequest(
-        source_path=Path(episode.original_path),
-        output_path=_candidate_dir(settings, candidate_id) / "frame-preview.jpg",
-        start_seconds=candidate.start_seconds,
-        duration_seconds=candidate.duration_seconds,
-        plan=plan,
-        kind="preview",
-    )
-    output = _candidate_dir(settings, candidate_id) / f"frame-preview-{plan.mode}-{int(plan.x_offset)}-{int(plan.y_offset)}.jpg"
-    if not output.is_file():
-        try:
+    config = db.scalar(select(ShortClipConfig).where(ShortClipConfig.candidate_id == candidate_id))
+    effective_mode = mode or reframe.mode
+    duration = candidate.duration_seconds
+    moment = min(max(0.0, duration / 2 if at is None else at), max(0.0, duration - 0.1))
+
+    center: float | None = None
+    try:
+        if effective_mode == "smart":
+            track = await asyncio.to_thread(
+                ensure_track,
+                request.app.state.session_factory,
+                settings,
+                candidate_id,
+                {"reframe": reframe, "candidate": candidate, "episode": episode},
+            )
+            center = center_at(track, moment)
+        plan = compute_plan(
+            reframe.src_width or episode.width or 640,
+            reframe.src_height or episode.height or 360,
+            dst_width=720,
+            dst_height=1280,
+            mode=effective_mode,
+            x_offset=reframe.x_offset if x_offset is None else x_offset,
+            y_offset=reframe.y_offset if y_offset is None else y_offset,
+            smart_center=center,
+        )
+        color = str(edit_settings(config)["color"])
+        fingerprint = hashlib.sha256(
+            json.dumps([plan.to_dict(), color, round(candidate.start_seconds + moment, 3)]).encode()
+        ).hexdigest()[:20]
+        directory = settings.shorts_dir / candidate_id / "frames"
+        output = directory / f"{fingerprint}.jpg"
+        if not output.is_file():
+            render_request = RenderRequest(
+                source_path=Path(episode.original_path),
+                output_path=output,
+                start_seconds=candidate.start_seconds + moment,
+                duration_seconds=0.2,
+                plan=plan,
+                kind="preview",
+                color=color,
+            )
             await run_frame_preview(settings, render_request, output)
-        except RenderError as exc:
-            raise AppError(500, "frame_preview_failed", str(exc)) from exc
-    return FileResponse(
-        output,
-        media_type="image/jpeg",
-        headers={"Cache-Control": "private, max-age=600"},
-    )
+            _prune_oldest(directory, _MAX_FRAME_PREVIEWS)
+    except RenderError as exc:
+        raise AppError(500, "frame_preview_failed", str(exc)) from exc
+    return FileResponse(output, media_type="image/jpeg", headers={"Cache-Control": "no-cache"})
+
+
+def _prune_oldest(directory: Path, keep: int) -> None:
+    files = sorted(directory.glob("*.jpg"), key=lambda item: _modified_at(item) or 0.0, reverse=True)
+    for stale in files[keep:]:
+        stale.unlink(missing_ok=True)
 
 
 @router.get("/shorts/{candidate_id}/subtitles/{fmt}")
@@ -643,9 +762,6 @@ def get_short_subtitles(
         raise AppError(404, "subtitles_file_missing", "El archivo de subtítulos no está disponible.")
     media = {"srt": "application/x-subrip", "ass": "text/plain", "vtt": "text/vtt"}[fmt]
     return FileResponse(path, media_type=media, filename=f"subtitles.{fmt}")
-
-
-# ------------------------------------------------------------------- LLM
 
 
 # ----------------------------------------------------------------- utilidades

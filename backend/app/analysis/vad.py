@@ -1,8 +1,9 @@
 """Silero VAD (MIT) vía ONNX — segmentos con voz, independiente del ASR.
 
-Adapta dinámicamente la variante del modelo:
-- v4: entradas ``input`` (1, 576 = 64 contexto + 512), ``h``, ``c``, ``sr``.
-- v5: entradas ``input`` (1, 512), ``state`` (2,1,128), ``sr``.
+Cada inferencia recibe 512 muestras nuevas precedidas por las 64 anteriores
+(contexto): sin ese contexto el modelo casi no detecta voz. Variantes:
+- v5 oficial: entradas ``input`` (1, 576), ``state`` (2, 1, 128), ``sr``.
+- v6 incluida en faster-whisper: ``input`` (1, 576), ``h`` y ``c`` (1, 1, 128).
 
 El audio entra como generador de bloques float32 mono (RAM constante).
 El VAD corre en CPU (modelo de ~2 MB; no merece VRAM).
@@ -18,6 +19,9 @@ import numpy as np
 
 logger = logging.getLogger(__name__)
 
+WINDOW_SAMPLES = 512
+CONTEXT_SAMPLES = 64
+
 
 class SileroVAD:
     """Detector de actividad de voz en streaming."""
@@ -32,42 +36,35 @@ class SileroVAD:
         self.session = ort.InferenceSession(str(model_path), providers=["CPUExecutionProvider"], sess_options=options)
 
         inputs = {item.name: item for item in self.session.get_inputs()}
-        if "state" in inputs:  # v5
-            self.mode = "v5"
-            shape = inputs["input"].shape
-            self.window = int(shape[1]) if isinstance(shape[1], int) else 512
-            self._state = np.zeros((2, 1, 128), dtype=np.float32)
-        else:  # v4 con h/c
-            self.mode = "v4"
-            shape = inputs["input"].shape
-            self.window = int(shape[1]) if isinstance(shape[1], int) else 576
-            self._h = np.zeros((2, 1, 128), dtype=np.float32)
-            self._c = np.zeros((2, 1, 128), dtype=np.float32)
-        self._sr = np.array(16000, dtype=np.int64)
+        self.mode = "state" if "state" in inputs else "lstm"
+        self._has_sample_rate = "sr" in inputs
+        # Tamaño del estado según el modelo; las dimensiones libres son el lote.
+        self._state_shapes = {
+            name: tuple(size if isinstance(size, int) else 1 for size in inputs[name].shape)
+            for name in ("state", "h", "c")
+            if name in inputs
+        }
+        self.window = WINDOW_SAMPLES
+        self.reset()
         self.threshold_on = threshold_on
         self.threshold_off = threshold_off
         logger.info("Silero VAD cargado [cpu] modo=%s ventana=%d", self.mode, self.window)
 
     def reset(self) -> None:
-        if self.mode == "v5":
-            self._state = np.zeros((2, 1, 128), dtype=np.float32)
-        else:
-            self._h = np.zeros((2, 1, 128), dtype=np.float32)
-            self._c = np.zeros((2, 1, 128), dtype=np.float32)
+        self._context = np.zeros(CONTEXT_SAMPLES, dtype=np.float32)
+        self._states = {
+            name: np.zeros(shape, dtype=np.float32) for name, shape in self._state_shapes.items()
+        }
 
     def _window_prob(self, window: np.ndarray) -> float:
-        tensor = window.astype(np.float32).reshape(1, -1)
-        if self.mode == "v5":
-            outputs = self.session.run(
-                None, {"input": tensor, "state": self._state, "sr": self._sr}
-            )
-            self._state = outputs[1]
-            return float(outputs[0].reshape(-1)[0])
-        outputs = self.session.run(
-            None, {"input": tensor, "h": self._h, "c": self._c, "sr": self._sr}
-        )
-        self._h, self._c = outputs[1], outputs[2]
-        return float(outputs[0].reshape(-1)[0])
+        samples = np.concatenate([self._context, window.astype(np.float32)])
+        self._context = samples[-CONTEXT_SAMPLES:]
+        feed = {"input": samples.reshape(1, -1), **self._states}
+        if self._has_sample_rate:
+            feed["sr"] = np.array(16000, dtype=np.int64)
+        probability, *states = self.session.run(None, feed)
+        self._states = dict(zip(self._state_shapes, states, strict=True))
+        return float(probability.reshape(-1)[0])
 
     def speech_segments(
         self,

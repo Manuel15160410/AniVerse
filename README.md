@@ -58,7 +58,7 @@ AniVerse/
 │   │   ├── config.py          # ajustes por entorno (ANIVERSE_*)
 │   │   ├── logging_config.py  # consola + archivo rotativo
 │   │   └── main.py            # fábrica de la app FastAPI
-│   ├── tests/                 # 32 pruebas (pytest, ffmpeg real)
+│   ├── tests/                 # pytest con ffmpeg real
 │   ├── requirements.txt       # runtime (MIT/BSD/Apache)
 │   ├── requirements-dev.txt   # pytest + httpx
 │   └── run.py                 # python run.py  → 127.0.0.1:8791
@@ -115,7 +115,7 @@ cd C:\Users\SASUKE\Downloads\AniVerse\backend
 .venv\Scripts\python.exe -m pytest
 ```
 
-32 pruebas en verde: sistema, CRUD de proyectos, importación con **ffprobe/ffmpeg reales** (metadatos, miniatura, 4 contenedores, duplicados, borrado por referencia), seguridad (URLs, UNC, extensiones, nombres reservados, token opcional), tareas (progreso, fallo, cancelación, huérfanas tras reinicio, SSE).
+Cubren sistema, proyectos, importación y render con **ffprobe/ffmpeg reales**, seguridad, tareas, análisis, edición de Shorts y modo automático. Las que necesitan los modelos descargados se omiten si faltan. GitHub Actions las ejecuta en Windows y Linux en cada pull request.
 
 ## Configuración (variables de entorno)
 
@@ -157,7 +157,6 @@ int8 (CPU) → fusión multimodal → puntuación explicable 0-100 → SQLite
 - Benchmark (vídeo sintético 24 min): **4,24 min** de análisis, recall de cortes 0,971 — [`docs/BENCHMARK_FASE3.json`](docs/BENCHMARK_FASE3.json).
 - Puntuación explicable: desglose por señal (pesos configurables vía `GET/PUT /api/analysis/config`); interés relativo dentro del episodio, sin promesas de viralidad.
 
-Pruebas: **116** en verde (32 núcleo + 12 unitarias + 7 de integración con inferencia real + **65 de la Fase 4**).
 
 ## Variables de entorno adicionales (Fase 3)
 
@@ -190,8 +189,35 @@ escenas (Fase 3) → momentos narrativos → candidatos 30-90 s (60 por defecto)
 - **Mis Shorts**: biblioteca persistente en SQLite (sobrevive al reinicio); borrar
   un Short nunca toca el vídeo fuente.
 
-Pruebas específicas de Fase 4: 65 (32 unitarias + 11 render FFmpeg real + 13 API + 9 selección/fallback).
 E2E medida contra el backend real: `backend/scripts/e2e_fase4.py`.
+
+## De un episodio a Shorts en un clic
+
+1. **Importar episodio** → deja marcada la casilla «crear 3 Shorts automáticamente».
+2. La app analiza el episodio, elige los mejores momentos y exporta los MP4 1080×1920.
+3. En **Mis Shorts** los revisas y editas; después **Guardar MP4** y súbelos a YouTube.
+
+El botón «Crear N Shorts automáticamente» del Constructor hace lo mismo con cualquier
+episodio, con la duración y cantidad que elijas.
+
+**Editor** (pestañas bajo el reproductor):
+
+- **Montaje**: entrada y salida sobre fotogramas reales, texto gancho, velocidad,
+  volumen, igualado a −14 LUFS, fundidos, color y fps.
+- **Subtítulos**: texto y tiempos de cada cartel, y estilos predefinidos.
+- **Encuadre 9:16**: el modo inteligente localiza la acción en cada plano y salta con
+  el corte. Mide movimiento, no reconoce caras.
+- **YouTube**: título, descripción y hashtags sugeridos.
+
+**Reproductor**: espacio/K reproduce, J/L ±10 s, flechas ±5 s, `,` y `.` fotograma a
+fotograma, M silencio, R reinicia, F pantalla completa, velocidad 0,25–2×.
+
+Reconstruir candidatos o borrar un episodio **conserva** los Shorts favoritos,
+exportados o editados.
+
+> **Derechos de autor**: las escenas de anime pertenecen a sus titulares. YouTube puede
+> bloquear los vídeos, desviar sus ingresos o sancionar el canal. Aporta comentario o
+> análisis propio y usa material para el que tengas permiso.
 
 ## Variables de entorno adicionales (Fase 4)
 

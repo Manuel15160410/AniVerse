@@ -138,6 +138,7 @@ def find_cut_point(
         confidence = 0.7
         reason = "Punto sin voz dentro del borde; movimiento similar al medio local."
     else:
+        best_ts = original
         confidence = 0.5
         reason = "Hay voz cerca del borde; se conserva la frontera original para no cortar diálogo."
     return CutPoint(boundary, round(float(best_ts), 3), round(original, 3), confidence, reason)

@@ -332,6 +332,12 @@ export interface ShortCandidate {
   scene_count: number;
   has_preview_video: boolean;
   has_export_video: boolean;
+  /** Cambian con cada render: evitan reproducir un vídeo antiguo. */
+  preview_version: number;
+  export_version: number;
+  /** Hay ediciones posteriores al último render. */
+  preview_outdated: boolean;
+  export_outdated: boolean;
   subtitles_available: boolean;
   subtitle_language: string | null;
   subtitle_note: string | null;
@@ -356,6 +362,29 @@ export interface ShortSceneLinkInfo {
   thumbnail_url: string | null;
 }
 
+export interface ShortCue {
+  start: number;
+  end: number;
+  text: string;
+  low_confidence: boolean;
+}
+
+export interface ShortEdit {
+  hook_text: string;
+  hook_seconds: number;
+  speed: number;
+  volume: number;
+  normalize_audio: boolean;
+  fade_seconds: number;
+  color: "none" | "vivid" | "cinematic";
+}
+
+export interface ShortPublishKit {
+  title: string;
+  description: string;
+  hashtags: string[];
+}
+
 export interface ShortSubtitleInfo {
   available: boolean;
   enabled: boolean;
@@ -367,6 +396,7 @@ export interface ShortSubtitleInfo {
   low_confidence_count: number;
   note: string | null;
   style: Record<string, unknown> | null;
+  cues: ShortCue[];
 }
 
 export interface ShortReframeInfo {
@@ -425,6 +455,10 @@ export interface ShortDetail {
   cut_points: ShortCutPointInfo[];
   renders: ShortRenderInfo[];
   exports: ShortExportInfo[];
+  edit: ShortEdit;
+  episode_duration: number | null;
+  source_available: boolean;
+  publish: ShortPublishKit | null;
 }
 
 export interface ShortsConfigInfo {
@@ -463,7 +497,10 @@ export interface LlmStatus {
   error: string | null;
 }
 
-export interface ShortUpdatePayload {
+export interface ShortUpdatePayload extends Partial<ShortEdit> {
+  start_seconds?: number;
+  end_seconds?: number;
+  cues?: Pick<ShortCue, "start" | "end" | "text">[];
   title?: string;
   favorite?: boolean;
   notes?: string;
