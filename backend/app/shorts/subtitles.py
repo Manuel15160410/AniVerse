@@ -367,11 +367,12 @@ def time_cue_words(
 
     result: list[list[TimedWord]] = [[] for _ in cues]
     index = 0
+    cursor = 0.0
     for position, cue in enumerate(cues):
         texts = cue.text.split()
         total = sum(len(text) + 1 for text in texts) or 1
         elapsed = 0
-        cursor = cue.start
+        cursor = max(cursor, cue.start)
         for text in texts:
             estimated = cue.start + (cue.end - cue.start) * elapsed / total
             elapsed += len(text) + 1
@@ -380,7 +381,7 @@ def time_cue_words(
             start = max(cursor, start)
             end = max(start + 0.05, end)
             result[position].append((start, end, text))
-            cursor = start + 0.02
+            cursor = start + 0.08  # ninguna palabra se queda sin mostrarse
             index += 1
     return result
 

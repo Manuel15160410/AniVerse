@@ -315,8 +315,10 @@ class WhisperASR:
                             **confidence,
                         }
                     )
-                for phrase in split_phrases(words):
-                    phrase = align_to_speech(phrase, voiced)
+                phrases = split_phrases(words)
+                # Todas juntas: dos frases cortas no pueden ocupar el mismo instante.
+                aligned = iter(align_to_speech([word for phrase in phrases for word in phrase], voiced))
+                for phrase in [[next(aligned) for _ in phrase] for phrase in phrases]:
                     spoken = " ".join(word for _, _, word in phrase)
                     if is_prompt_echo(spoken, prompt) or is_invented(spoken):
                         continue

@@ -927,3 +927,10 @@ def test_score_prefers_a_threat_over_small_talk():
     threat = [(60 + i * 5.0, 60 + i * 5.0 + 3, 0.7) for i in range(12)]
     small, strong, silent = score_candidates(drafts, dialogue=talk + threat)
     assert strong.score > small.score + 10 and small.score >= silent.score
+
+
+def test_every_word_gets_screen_time_even_if_times_collide():
+    timed = [(1.0, 1.4, "¡Piccolo!"), (1.0, 1.5, "¡Hazlo"), (1.5, 2.0, "rápido!")]
+    cues = [SubtitleCue(1.0, 1.4, "¡Piccolo!"), SubtitleCue(1.0, 2.0, "¡Hazlo rápido!")]
+    events = _word_dialogues(cues, timed)
+    assert len(events) == 3 and "¡PICCOLO!" in events[0][2]
