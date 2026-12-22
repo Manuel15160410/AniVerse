@@ -17,6 +17,7 @@ Configuración probada y documentada para reducir alucinaciones:
 from __future__ import annotations
 
 import logging
+import re
 from pathlib import Path
 
 from app.analysis.glossary import correct_names, plain
@@ -81,12 +82,12 @@ def build_prompt(names: list[str], language: str | None) -> str | None:
 
 
 def join_pieces(pieces: list[tuple[float, float, str]]) -> list[list]:
-    """Une los trozos de una misma palabra: « Kaio» + «-sama»."""
+    """Une los trozos de una misma palabra: « Kaio» + «-sama», « 12» + «.909»."""
     words: list[list] = []
     for start, end, text in pieces:
         if not text.strip():
             continue
-        if words and text.startswith("-") and len(text.strip()) > 1:
+        if words and re.match(r"[-.,]\w", text):
             words[-1][1] = round(end, 3)
             words[-1][2] += text.strip()
         else:

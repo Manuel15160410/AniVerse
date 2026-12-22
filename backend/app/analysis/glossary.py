@@ -51,7 +51,7 @@ _ALIASES = {
     "sufrujin": "Tsufurujin", "sufrujins": "Tsufurujin", "saiyayin": "Saiyajin", "saiyan": "Saiyajin",
     "kaijusama": "Kaio-sama", "kaiyosama": "Kaio-sama", "kayosama": "Kaio-sama", "kaiyusama": "Kaio-sama",
     "kaijuken": "Kaio-ken", "kaiyoken": "Kaio-ken", "kaiyuken": "Kaio-ken",
-    "krillin": "Krilin", "yancha": "Yamcha", "tenshinhan": "Ten Shin Han",
+    "ulong": "Oolong", "krillin": "Krilin", "yancha": "Yamcha", "tenshinhan": "Ten Shin Han",
 }
 
 _WORD = r"[A-ZÁÉÍÓÚÑÜ][\wáéíóúñü']+(?:-[\wáéíóúñü']+)*"

@@ -780,6 +780,8 @@ def test_quote_title_prefers_what_is_at_stake():
     assert pick("¿Qué tonterías estás diciendo, amigo?", "Entonces te rogamos que revivas a Goku.") == (
         "«Entonces te rogamos que revivas a Goku»"
     )
+    long = "Me siento ligero, muy ligero, me siento tan ligero como una pluma en el aire."
+    assert pick(long) == "«Me siento ligero, muy ligero»"
     assert pick("¿Hicieron algo muy egoísta?", "Su poder de pelea fue aumentando") == "«Su poder de pelea fue aumentando»"
 
 
@@ -807,6 +809,7 @@ def test_misheard_names_and_split_words_are_repaired():
     assert join_pieces([(0, 0.4, " Kaio"), (0.4, 0.8, "-sama,"), (0.9, 1.0, " ven")]) == [
         [0, 0.8, "Kaio-sama,"], [0.9, 1.0, "ven"]
     ]
+    assert join_pieces([(0, 0.4, " 12"), (0.4, 0.8, ".909.")]) == [[0, 0.8, "12.909."]]
     phrases = split_phrases([[58.0, 58.3, "No"], [124.0, 124.2, "te"], [124.2, 124.8, "confíes."]])
     assert [[word for _, _, word in phrase] for phrase in phrases] == [["No", "te", "confíes."]]
     assert phrases[0][0][0] == 123.7
@@ -816,3 +819,9 @@ def test_glossary_puts_episode_names_first():
     from app.analysis.glossary import build_glossary
 
     assert build_glossary("Dragon Ball Z", "Hoy Oolong habla con Bulma y Kami.")[:3] == ["Bulma", "Kami-sama", "Oolong"]
+
+
+def test_inner_commas_stay_and_final_ones_go():
+    events = _word_dialogues([SubtitleCue(0, 2, "¡Oh, es imposible, amigo mío!")], font_size=60)
+    text = [event[2].split("}")[-1] for event in events]
+    assert any("¡OH," in event[2] for event in events) and not any(line.endswith(",") for line in text)

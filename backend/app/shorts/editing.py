@@ -350,6 +350,10 @@ def quote_title(transcript: list[dict], start: float, end: float) -> str | None:
             continue
         for sentence in re.findall(r"[^.!?…]+[.!?…]*", segment["text"]):
             text = sentence.strip(" .,")
+            if len(text.split()) > 10 and text[:1] not in "¡¿":
+                # Frase larga: sirve su comienzo hasta una coma.
+                heads = [text[: match.start()] for match in re.finditer(",", text)]
+                text = next((head for head in reversed(heads) if len(head.split()) <= 10), text)
             words = len(text.split())
             if 3 <= words <= 10 and len(text) <= 60:
                 value = 0.15 * words + (2.0 if text.endswith("!") else 1.2 if text.endswith("?") else 0.0)

@@ -277,6 +277,11 @@ def sliding_windows(
     bad_end = [cuts_speech(scene.end, -0.1, 2.0) for scene in ordered]
     quality = percentile_ranks([scene.combined_score for scene in ordered])
 
+    hooks = []
+    for index, scene in enumerate(ordered):
+        opening = [i for i in range(index, count) if ordered[i].start < scene.start + 5.0]
+        hooks.append(sum(quality[i] for i in opening) / len(opening))
+
     ranked: list[tuple[float, int, int]] = []
     for first in range(count):
         weighted = 0.0
@@ -295,6 +300,8 @@ def sliding_windows(
                 0.5 * weighted / duration
                 + 0.3 * min(1.0, spoken / (duration * 0.4))
                 + 0.1 * (breaks[first] + breaks[last + 1])
+                # Los primeros segundos deciden si alguien se queda a verlo.
+                + 0.15 * (hooks[first] - 0.5)
                 - 0.25 * (bad_start[first] + bad_end[last])
             )
             ranked.append((score, first, last))

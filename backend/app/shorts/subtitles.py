@@ -462,7 +462,8 @@ def _word_events(
         limit = groups[number + 1][0][0] if number + 1 < len(groups) else float("inf")
         texts = [
             _ass_text(word.upper() if style.uppercase else word)
-            for word in (_shown_word(word) for _, _, word in group)
+            # La coma interior se queda: «¡Oh, es imposible…».
+            for word in [*(word for _, _, word in group[:-1]), _shown_word(group[-1][2])]
         ]
         for position, (start, end, _) in enumerate(group):
             # Sin parpadeo entre palabras; el grupo desaparece al callar.
