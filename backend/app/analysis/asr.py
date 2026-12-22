@@ -295,6 +295,8 @@ class WhisperASR:
                     [(float(word.start), float(word.end), word.word) for word in segment.words or []]
                 )
                 words = drop_loops(correct_names(words, names or []))
+                if plain(segment.text) in ("gracias", "thank you"):
+                    continue  # solo en su ventana: la muletilla habitual ante música
                 confidence = {
                     "avg_logprob": round(float(segment.avg_logprob), 4),
                     "no_speech_prob": round(float(segment.no_speech_prob), 4),
